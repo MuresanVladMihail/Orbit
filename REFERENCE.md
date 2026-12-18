@@ -4,7 +4,7 @@ Every object of [Orbit](README.md), with a complete first program. [The visual g
 
 ## Install
 
-Copy `orbit.fh`, `core.fh`, `sprites.fh` and `space.fh` together into `packages/orbit/` under your game's directory. Include the entry point once. A 2D game can take only `core.fh` and `sprites.fh` and include those two. Note beside the copy which commit of this repository it came from, and do not edit the copied files in the game: send the change here instead, so every game gets it. The library leaves your game callbacks and window configuration to you. Asset paths resolve from your game's directory.
+Copy `orbit.fh`, `core.fh`, `sprites.fh` and `space.fh` together into `packages/orbit/` under your game's directory. Include the entry point once. A 2D game can take only `core.fh` and `sprites.fh` and include those two. Note beside the copy which commit of [the Orbit repository](https://github.com/MuresanVladMihail/Orbit) it came from, and do not edit the copied files in the game: send the change here instead, so every game gets it. The library leaves your game callbacks and window configuration to you. Asset paths resolve from your game's directory.
 
 This complete `main.fh` moves a rectangle with A and D and exits with Escape. It needs no artwork.
 
@@ -100,7 +100,7 @@ Call `world.update(dt)` from `love_update` and `view.draw(world, world.clock.tim
 
 ## Verification
 
-Run from the root of this repository with `CLOVE` set to the absolute path of your CLove executable. Both commands need a working graphics context. The first suite can run with a 2D build.
+Run from the directory that holds `orbit.fh` with `CLOVE` set to the absolute path of your CLove executable. Both commands need a working graphics context. The first suite can run with a 2D build.
 
 ```sh
 (cd tests && CLOVE_NO_ERROR_SCREEN=1 "$CLOVE")
