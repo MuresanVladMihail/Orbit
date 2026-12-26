@@ -1,0 +1,41 @@
+# OrbitSequence([seconds, ...]) times a list of panels. Read s.index (zero
+# based), s.time on the current panel and s.age across all panels. Supply
+# "next" or "skip" to s.update(dt, action) for manual control. Use its
+# return value to change the picture, start a voice or leave the sequence.
+# On completion s.done is true and s.index is past the last panel.
+fn OrbitSequence(durations) {
+    assert(type(durations) == "array" && len(durations) > 0, "Expected panel durations");
+    let seconds = [];
+    for (let i=0; i<len(durations); i++) {
+        let t = durations[i];
+        assert((type(t) == "number" || type(t) == "integer") && t > 0, "Expected positive seconds");
+        append(seconds, t);
+    }
+    let s = {};
+    s.restart = fn() {
+        s.index = 0;
+        s.time = 0.0;
+        s.age = 0.0;
+        s.paused = false;
+        s.done = false;
+    };
+    s.pause = fn(on) { s.paused = on == true; };
+    s.update = fn(dt, action=null) {
+        assert(dt >= 0, "Expected nonnegative elapsed seconds");
+        assert(action == null || action == "next" || action == "skip", "Unknown sequence action");
+        if (s.paused || s.done) { return null; }
+        s.age = s.age + dt;
+        s.time = s.time + dt;
+        if (action == null && s.time < seconds[s.index]) { return null; }
+        # The next panel gets its full time even when a frame runs late.
+        s.time = 0.0;
+        s.index++;
+        if (action == "skip") { s.index = len(seconds); }
+        if (s.index < len(seconds)) { return "next"; }
+        s.done = true;
+        if (action == "skip") { return "skip"; }
+        return "done";
+    };
+    s.restart();
+    return s;
+}
