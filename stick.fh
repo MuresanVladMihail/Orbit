@@ -1,0 +1,81 @@
+# OrbitStick(name, options, paint) is a floating two-axis stick.
+# zone(safe) -> [x,y,w,h] and center(safe) -> [x,y] use absolute points.
+# radius, reach, leash and dead_zone are points. digital is a normalized threshold.
+# Read axis_x and axis_y or bind touch:name and touch:name:left/right/up/down.
+
+fn OrbitStick(name, options=null, paint=null) {
+    if (options == null) { options = {}; }
+    let c = orbit_touch_control(name, paint, ["", ":left", ":right", ":up", ":down"]);
+    let placeZone = orbit_touch_option(options, "zone", fn(safe) { return orbit_touch_half(safe, "left"); });
+    let placeCenter = options.center;
+    c.radius = orbit_touch_option(options, "radius", 36.0);
+    c.reach = orbit_touch_option(options, "reach", c.radius * 2.0 / 3.0);
+    c.leash = orbit_touch_option(options, "leash", math_max(c.radius, c.reach));
+    c.dead_zone = orbit_touch_option(options, "dead_zone", c.reach / 4.0);
+    let digital = orbit_touch_option(options, "digital", 0.5);
+    assert(c.radius > 0 && c.reach > c.dead_zone && c.dead_zone >= 0 && c.leash >= c.reach,
+           "Expected a positive stick radius and 0 <= dead_zone < reach <= leash");
+    assert(digital > 0 && digital <= 1, "Expected a digital threshold in (0, 1]");
+    let safe = null;
+    let home = null;
+    let neutral = fn() {
+        c.offset_x = 0.0;
+        c.offset_y = 0.0;
+        c.axis_x = 0.0;
+        c.axis_y = 0.0;
+        c.distance = 0.0;
+    };
+    neutral();
+    c.layout = fn(area) {
+        safe = area;
+        c.zone = placeZone(area);
+        home = orbit_touch_center(c.zone);
+        if (placeCenter != null) { home = placeCenter(area); }
+        c.x = home[0];
+        c.y = home[1];
+    };
+    c.hit = fn(x, y) {
+        return orbit_touch_in_rect(safe, x, y) && orbit_touch_in_rect(c.zone, x, y);
+    };
+
+    let press = c.press;
+    let move = c.move;
+    let release = c.release;
+    c.press = fn(x, y) {
+        c.x = x;
+        c.y = y;
+        press(x, y);
+        c.action(0, true);
+    };
+    c.move = fn(x, y) {
+        move(x, y);
+        let dx = x - c.x;
+        let dy = y - c.y;
+        let distance = math_sqrt(dx * dx + dy * dy);
+        neutral();
+        if (distance > 0) {
+            let ux = dx / distance;
+            let uy = dy / distance;
+            c.distance = math_min(distance, c.leash);
+            c.offset_x = ux * c.distance;
+            c.offset_y = uy * c.distance;
+            c.x = x - c.offset_x;
+            c.y = y - c.offset_y;
+            let strength = math_max(0, (math_min(distance, c.reach) - c.dead_zone) / (c.reach - c.dead_zone));
+            c.axis_x = ux * strength;
+            c.axis_y = uy * strength;
+        }
+        c.action(1, c.axis_x <= -digital);
+        c.action(2, c.axis_x >= digital);
+        c.action(3, c.axis_y <= -digital);
+        c.action(4, c.axis_y >= digital);
+    };
+    c.release = fn(x, y) {
+        release(x, y);
+        neutral();
+        c.x = home[0];
+        c.y = home[1];
+        for (let i = 0; i < 5; i++) { c.action(i, false); }
+    };
+    return c;
+}
