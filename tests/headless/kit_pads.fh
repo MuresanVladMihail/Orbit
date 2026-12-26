@@ -414,7 +414,120 @@ fn pads_test_sensitivity() {
     headless_pad_unplug(source);
 }
 
+fn pads_test_priority() {
+    let a = headless_pad_plug("ps5");
+    let b = headless_pad_plug("xboxone");
+    let p = OrbitPads({"stick_priority":true, "wake_on":0.30, "trigger_on":0.30, "trigger_off":0.20});
+    a.axes[0] = 0.8;
+    p.poll();
+    let first = p.list()[0];
+    let other = p.list()[1];
+    pads_test_move(p, first, "right");
+    p.pressed(b.id, "a");
+    b.buttons.a = true;
+    p.poll(0.1);
+    assert(p.active() == first && !p.held(other,"a") && len(p.take_edges()) == 0,
+           "A second pad cannot inject an action or steal a walking stick");
+    b.buttons.a = false;
+    p.released(b.id, "a");
+    b.axes[5] = 0.35;
+    b.axes[1] = -0.8;
+    p.poll(0.3);
+    pads_test_move(p, first, "right");
+    assert(len(p.take_edges()) == 0 && !p.held(other,"righttrigger"), "A blocked press has no release edge");
+    a.axes[0] = 0;
+    p.poll();
+    pads_test_move(p, other, "up");
+    assert(p.active() == other && !p.held(other,"righttrigger"), "Handoff cannot replay a held trigger");
+    b.axes[5] = 0.19;
+    p.poll();
+    b.axes[5] = 0.30;
+    p.poll();
+    let edges = p.take_edges();
+    assert(len(edges) == 1);
+    pads_test_edge(edges[0], other, "righttrigger", true);
+    b.axes[5] = 0;
+    b.axes[1] = 0;
+    b.axes[2] = 0.30;
+    a.axes[0] = -1;
+    p.pressed(a.id, "x");
+    p.released(a.id, "x");
+    p.poll();
+    assert(p.active() == other, "Aim on the current controller wins a tie");
+    edges = p.take_edges();
+    assert(len(edges) == 1);
+    pads_test_edge(edges[0], other, "righttrigger", false);
+    b.axes[2] = 0;
+    a.axes[0] = 0;
+    p.pressed(a.id, "a");
+    p.released(a.id, "a");
+    p.poll();
+    edges = p.take_edges();
+    assert(p.active() == first && len(edges) == 2, "A fresh tap can take over at rest");
+    pads_test_edge(edges[0], first, "a", true);
+    pads_test_edge(edges[1], first, "a", false);
+    a.axes[0] = 0.7;
+    b.axes[0] = 0.9;
+    a.buttons.x = true;
+    p.poll();
+    assert(p.held(first,"x") && len(p.take_edges()) == 1);
+    p.pressed(b.id, "a");
+    headless_pad_unplug(a);
+    p.poll();
+    assert(p.take_gone()[0].was_active && p.active() == other, "Removing the owner transfers to a held stick");
+    edges = p.take_edges();
+    assert(len(edges) == 3);
+    pads_test_edge(edges[0], first, "x", false);
+    pads_test_edge(edges[1], other, "a", true);
+    pads_test_edge(edges[2], other, "a", false);
+    b.buttons.b = true;
+    p.reset();
+    p.poll();
+    assert(p.active() == null && len(p.take_edges()) == 0 && !p.held(other,"b"), "Reset requires neutral");
+    headless_pad_unplug(b);
+    p.poll();
+    assert(len(p.take_edges()) == 0);
+}
+
+fn pads_test_priority_transfer() {
+    let a = headless_pad_plug("standard");
+    let b = headless_pad_plug("standard");
+    let p = OrbitPads({"stick_priority":true});
+    a.axes[0] = 0.6;
+    b.axes[0] = 0.9;
+    p.pressed(b.id, "x");
+    p.released(b.id, "x");
+    p.poll();
+    assert(p.active().id == a.id && len(p.take_edges()) == 0, "Discovery order breaks a first-frame tie");
+    a.axes[0] = 0.30;
+    p.poll();
+    assert(p.active().id == a.id, "Stick stays active in the hysteresis band");
+    a.axes[0] = 0.25;
+    p.poll();
+    assert(p.active().id == b.id, "Release at the neutral threshold");
+    b.buttons.a = true;
+    p.poll();
+    assert(len(p.take_edges()) == 1);
+    let read = love.joystick.isDown;
+    love.joystick.isDown = fn(id, button) {
+        if (id == b.id) { error("Unavailable controller"); }
+        return read(id, button);
+    };
+    a.axes[0] = 0.7;
+    p.poll();
+    love.joystick.isDown = read;
+    let gone = p.take_gone();
+    assert(len(gone) == 1 && gone[0].was_active && p.active().id == a.id, "An unreadable pad cannot keep priority");
+    let edges = p.take_edges();
+    assert(len(edges) == 1);
+    pads_test_edge(edges[0], gone[0], "a", false);
+    headless_pad_unplug(a);
+    headless_pad_unplug(b);
+}
+
 fn main() {
+    pads_test_priority_transfer();
+    pads_test_priority();
     pads_test_sensitivity();
     pads_test_discovery();
     pads_test_callbacks();
