@@ -1,0 +1,31 @@
+# OrbitOption(values, initial, apply=null, wrap=true) describes one setting.
+# Use it as an OrbitRegistry member. A choice wraps, a slider stops at its
+# ends (wrap=false). Supply strings, numbers or booleans. apply(value, start)
+# receives the initial value at load and each new value as soon as it changes.
+fn OrbitOption(values, initial, apply=null, wrap=true) {
+    let o = {"values": values, "default": initial, "apply": apply};
+    o.at = fn(value) {
+        for (let i = 0; i < len(values); i++) {
+            if (values[i] == value) { return i; }
+        }
+        return -1;
+    };
+    o.knows = fn(value) { return o.at(value) >= 0; };
+    for (let i = 0; i < len(values); i++) {
+        let kind = type(values[i]);
+        assert(kind == "string" || kind == "number" || kind == "integer" || kind == "bool",
+               "Expected a scalar option value");
+        assert(o.at(values[i]) == i, "Duplicate option value");
+    }
+    assert(o.knows(initial), "Expected an option default in the value list");
+    o.next = fn(value, dir) {
+        let i = o.at(value);
+        assert(i >= 0 && (dir == -1 || dir == 1), "Expected a known value and direction -1 or 1");
+        let n = len(values);
+        i = i + dir;
+        if (wrap) { i = (i + n) % n; }
+        else { i = math_max(0, math_min(i, n - 1)); }
+        return values[tointeger(i)];
+    };
+    return o;
+}

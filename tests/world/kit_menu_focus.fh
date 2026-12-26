@@ -1,0 +1,61 @@
+include "../../menu_focus.fh"
+
+fn main() {
+    let rows = [{"id":"a", "box":[0,0,50,48]}, {"id":"b", "enabled":false, "box":[0,48,50,48]},
+                {"id":"c", "box":[0,96,50,48]}];
+    let m = OrbitMenuFocus(rows, {"back":"close", "wrap":true});
+    assert(m.id() == "a" && m.action("confirm") == "a");
+    m.action("up");
+    assert(m.id() == "c" && m.action("back") == "close");
+    m.action("up");
+    assert(m.id() == "a" && !m.focus_id("b") && !m.focus_id("missing"));
+    m.action("down");
+    assert(m.id() == "c");
+    m.hover(5, 5);
+    assert(m.id() == "a" && !m.press(1, 0, 48) && !m.press(1, 50, 0));
+    assert(m.press(0, 0, 96) && m.id() == "c");
+    m.hover(0, 0);
+    assert(!m.press(2, 0, 0) && m.id() == "c" && m.release(2, 0, 96) == null);
+    assert(m.release(0, 49, 143) == "c" && m.release(0, 49, 143) == null);
+    assert(m.press(1, 0, 0) && m.release(1, 0, 100) == null);
+    assert(m.press(1, 0, 0));
+    m.action("down");
+    assert(m.release(1, 0, 0) == null && m.id() == "c");
+    assert(m.press("mouse", 4, 97));
+    m.cancel();
+    assert(m.release("mouse", 4, 97) == null);
+    assert(m.press(1, 0, 0));
+    rows[0].enabled = false;
+    assert(m.release(1, 0, 0) == null && m.id() == "c");
+    rows[2].enabled = false;
+    assert(m.action("confirm") == null && m.focus == -1);
+    rows[1].enabled = true;
+    assert(m.id() == "b");
+    let empty = OrbitMenuFocus([], {"back":"exit"});
+    assert(empty.action("down") == null && empty.action("confirm") == null && empty.action("back") == "exit");
+
+    let cells = [{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"},{"id":"e"}];
+    let grid = OrbitMenuFocus(cells, {"cols":2, "wrap":true});
+    grid.action("up");
+    assert(grid.id() == "e");
+    grid.action("right");
+    assert(grid.id() == "e");
+    grid.focus_id("b");
+    grid.action("up");
+    assert(grid.id() == "d");
+    grid.action("down");
+    assert(grid.id() == "b");
+    grid.action("right");
+    assert(grid.id() == "a");
+    cells[2].enabled = false;
+    grid.action("down");
+    assert(grid.id() == "e");
+    let fixed = OrbitMenuFocus(cells, {"cols":2});
+    fixed.action("left");
+    assert(fixed.id() == "a");
+    fixed.focus_id("b");
+    fixed.action("right");
+    assert(fixed.id() == "b");
+    assert(!pcall(OrbitMenuFocus, [{"id":"x"},{"id":"x"}]).ok);
+    print("OK\n");
+}

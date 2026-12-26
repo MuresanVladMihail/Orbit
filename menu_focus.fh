@@ -1,0 +1,107 @@
+# OrbitMenuFocus(items, options=null) handles a list or a row-major grid.
+# Items have a unique string id, optional enabled flag and optional box
+# [x,y,width,height] in game coordinates. Options are cols, wrap and back.
+# Feed key or pad actions to action(name). A pointer press selects a row.
+# Only a release of that pointer inside the same row confirms it. Confirmation
+# returns the chosen id. Back returns options.back. Other actions return null.
+fn OrbitMenuFocus(items, options=null) {
+    if (options == null) { options = {}; }
+    let cols = options.cols;
+    if (cols == null) { cols = 1; }
+    assert(type(cols) == "integer" && cols >= 1, "Expected a positive column count");
+    let index = {};
+    for (let i=0; i<len(items); i++) {
+        let id = items[i].id;
+        assert(type(id) == "string" && len(id) > 0 && index[id] == null, "Expected unique menu ids");
+        index[id] = i;
+    }
+    let m = {"items": items, "focus": -1};
+    let pointer = null;
+    let pressed = -1;
+    let enabled = fn(i) { return i >= 0 && i < len(items) && items[i].enabled != false; };
+    m.cancel = fn() { pointer = null; pressed = -1; };
+    m.refresh = fn() {
+        if (enabled(m.focus)) { return; }
+        m.cancel();
+        m.focus = -1;
+        for (let i=0; i<len(items); i++) {
+            if (enabled(i)) { m.focus = i; return; }
+        }
+    };
+    m.refresh();
+    m.id = fn() {
+        m.refresh();
+        if (m.focus < 0) { return null; }
+        return items[m.focus].id;
+    };
+    m.focus_id = fn(id) {
+        let i = index[id];
+        if (i == null || !enabled(i)) { return false; }
+        m.cancel();
+        m.focus = i;
+        return true;
+    };
+    let move = fn(step) {
+        if (m.focus < 0) { return; }
+        # Limit the walk to the current row or column, including a short last row.
+        let stride = math_abs(step);
+        let first = m.focus % cols;
+        let end = len(items);
+        if (stride == 1 && cols > 1) {
+            first = m.focus - first;
+            if (end > first + cols) { end = first + cols; }
+        }
+        let i = m.focus;
+        for (let k=0; k<len(items); k++) {
+            i = i + step;
+            if (i < first || i >= end) {
+                if (!options.wrap) { return; }
+                i = first;
+                if (step < 0) { i = end - 1 - (end - 1 - first) % stride; }
+            }
+            if (i == m.focus) { return; }
+            if (enabled(i)) { m.focus = i; return; }
+        }
+    };
+    m.action = fn(name) {
+        m.refresh();
+        m.cancel();
+        if (name == "back") { return options.back; }
+        if (name == "confirm") { return m.id(); }
+        if (name == "up") { move(-cols); }
+        if (name == "down") { move(cols); }
+        if (name == "left" && cols > 1) { move(-1); }
+        if (name == "right" && cols > 1) { move(1); }
+        return null;
+    };
+    let hit = fn(x, y) {
+        for (let i=0; i<len(items); i++) {
+            let b = items[i].box;
+            if (enabled(i) && b != null && x >= b[0] && y >= b[1] &&
+                x < b[0]+b[2] && y < b[1]+b[3]) { return i; }
+        }
+        return -1;
+    };
+    m.hover = fn(x, y) {
+        if (pointer != null) { return; }
+        let i = hit(x, y);
+        if (i >= 0) { m.focus = i; }
+    };
+    m.press = fn(id, x, y) {
+        if (id == null || pointer != null) { return false; }
+        let i = hit(x, y);
+        if (i < 0) { return false; }
+        pointer = id;
+        pressed = i;
+        m.focus = i;
+        return true;
+    };
+    m.release = fn(id, x, y) {
+        if (pointer == null || id != pointer) { return null; }
+        let i = pressed;
+        m.cancel();
+        if (i == hit(x, y)) { return items[i].id; }
+        return null;
+    };
+    return m;
+}

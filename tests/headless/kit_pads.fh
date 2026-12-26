@@ -1,0 +1,374 @@
+include "love.fh"
+include "../../pads.fh"
+
+fn pads_test_edge(edge, pad, button, down) {
+    assert(edge.pad == pad && edge.button == button && edge.down == down, "Unexpected button transition");
+}
+
+fn pads_test_discovery() {
+    let p = OrbitPads();
+    p.poll(0.0);
+    assert(p.active() == null && p.shown() == null && len(p.list()) == 0, "No pads at startup");
+    assert(len(p.take_plugged()) == 0 && len(p.take_gone()) == 0, "No hot-plug events without pads");
+    assert(!p.held(null, "a") && p.stick(null)[0] == 0.0, "Neutral input without a pad");
+
+    let first = headless_pad_plug("ps5");
+    let second = headless_pad_plug("xboxone");
+    p.poll(0.0);
+    let list = p.list();
+    assert(len(list) == 2 && list[0].id == first.id && list[1].id == second.id, "Discovery order");
+    assert(list[0].gamepad && list[0].connected && list[0].motor && list[0].name == first.name, "Pad metadata");
+    assert(p.active() == null && p.shown() == list[0], "Neutral pads leave the first one available for prompts");
+    let plugged = p.take_plugged();
+    assert(len(plugged) == 2 && plugged[0] == list[0] && plugged[1] == list[1], "Initial discovery events");
+    p.poll(0.0);
+    assert(len(p.take_plugged()) == 0 && p.list()[0] == list[0], "Stable records with no duplicate discovery");
+
+    first.axes[0] = 0.5;
+    p.poll(0.0);
+    assert(p.active() == list[0] && p.stick(list[0])[0] == 0.5, "A new stick tilt selects the active pad");
+    second.buttons.a = true;
+    p.poll(0.0);
+    assert(p.active() == list[1] && p.shown() == list[1], "A second pad's press selects it");
+    p.poll(0.0);
+    assert(p.active() == list[1], "A continuously tilted stick cannot take control back");
+    let edges = p.take_edges();
+    assert(len(edges) == 1, "One press after several polls");
+    pads_test_edge(edges[0], list[1], "a", true);
+
+    headless_pad_unplug(second);
+    p.poll(0.0);
+    let gone = p.take_gone();
+    assert(len(gone) == 1 && gone[0] == list[1] && gone[0].was_active, "Removal identifies the prior active pad");
+    assert(!gone[0].connected && !p.held(gone[0], "a"), "Disconnected pad goes neutral");
+    assert(p.active() == null && p.shown() == list[0], "Prompts fall back when the active pad is removed");
+    edges = p.take_edges();
+    assert(len(edges) == 1, "Disconnect releases a held button once");
+    pads_test_edge(edges[0], list[1], "a", false);
+    p.released(second.id, "a");
+    p.pressed(second.id, "b");
+    assert(len(p.take_edges()) == 0 && len(p.take_plugged()) == 0, "Stale callbacks cannot restore a vanished pad");
+
+    let third = headless_pad_plug("xboxone");
+    p.pressed(third.id, "b");
+    plugged = p.take_plugged();
+    assert(len(plugged) == 1 && plugged[0].id == third.id && p.active() == plugged[0],
+           "A hot-plugged pad can send input before the next poll");
+    headless_pad_unplug(first);
+    headless_pad_unplug(third);
+    p.released(third.id, "b");
+    p.poll(0.0);
+    edges = p.take_edges();
+    assert(len(edges) == 2, "A release callback before removal prevents a second release");
+    pads_test_edge(edges[0], plugged[0], "b", true);
+    pads_test_edge(edges[1], plugged[0], "b", false);
+    assert(p.active() == null && p.shown() == null && len(p.list()) == 0, "All pads unplugged");
+}
+
+fn pads_test_callbacks() {
+    let f = headless_pad_plug("standard");
+    let p = OrbitPads();
+    p.poll(0.0);
+    let pad = p.shown();
+
+    f.buttons.a = true;
+    p.pressed(f.id, "a");
+    p.pressed(f.id, "a");
+    p.poll(0.0);
+    let edges = p.take_edges();
+    assert(len(edges) == 1 && p.held(pad, "a"), "Callback and polling share a held press");
+    pads_test_edge(edges[0], pad, "a", true);
+    f.buttons.a = false;
+    p.poll(0.0);
+    p.released(f.id, "a");
+    edges = p.take_edges();
+    assert(len(edges) == 1 && !p.held(pad, "a"), "Poll and callback share a release");
+    pads_test_edge(edges[0], pad, "a", false);
+
+    p.pressed(f.id, "b");
+    p.released(f.id, "b");
+    p.pressed(f.id, "x");
+    p.released(f.id, "x");
+    p.poll(0.0);
+    edges = p.take_edges();
+    assert(len(edges) == 4 && !p.held(pad, "b") && !p.held(pad, "x"), "Quick taps survive a neutral sample");
+    pads_test_edge(edges[0], pad, "b", true);
+    pads_test_edge(edges[1], pad, "b", false);
+    pads_test_edge(edges[2], pad, "x", true);
+    pads_test_edge(edges[3], pad, "x", false);
+    assert(len(p.take_edges()) == 0, "Taking events drains the queue");
+
+    f.buttons.misc6 = true;
+    p.poll(0.0);
+    p.pressed(f.id, "misc6");
+    f.buttons.misc6 = false;
+    p.poll(0.0);
+    edges = p.take_edges();
+    assert(len(edges) == 2, "Polling recognizes extended SDL buttons");
+    pads_test_edge(edges[0], pad, "misc6", true);
+    pads_test_edge(edges[1], pad, "misc6", false);
+    headless_pad_unplug(f);
+}
+
+fn pads_test_triggers() {
+    let f = headless_pad_plug("standard");
+    let p = OrbitPads();
+    p.poll(0.0);
+    let pad = p.shown();
+    f.axes[4] = 0.45;
+    p.poll(0.0);
+    assert(!p.held(pad, "lefttrigger") && len(p.take_edges()) == 0, "Trigger below its press point");
+    f.axes[4] = 0.51;
+    p.poll(0.0);
+    assert(p.held(pad, "lefttrigger") && p.active() == pad, "Trigger press selects the pad");
+    let edges = p.take_edges();
+    assert(len(edges) == 1, "One trigger press");
+    pads_test_edge(edges[0], pad, "lefttrigger", true);
+    f.axes[4] = 0.45;
+    p.poll(0.0);
+    assert(p.held(pad, "lefttrigger") && len(p.take_edges()) == 0, "Trigger stays held through the hysteresis band");
+    f.axes[4] = 0.39;
+    p.poll(0.0);
+    edges = p.take_edges();
+    assert(!p.held(pad, "lefttrigger") && len(edges) == 1, "Trigger releases below its release point");
+    pads_test_edge(edges[0], pad, "lefttrigger", false);
+    headless_pad_unplug(f);
+}
+
+fn pads_test_move(p, pad, direction) {
+    let moves = p.take_moves();
+    assert(len(moves) == 1 && moves[0].pad == pad && moves[0].direction == direction,
+           "Expected one " + direction + " stick move");
+}
+
+fn pads_test_repeat() {
+    let f = headless_pad_plug("standard");
+    let p = OrbitPads();
+    p.set_repeat(0.6, 0.3, 0.4, 0.125);
+    p.poll(0.0);
+    let pad = p.shown();
+    f.axes[0] = 0.59;
+    p.poll(0.0);
+    assert(len(p.take_moves()) == 0, "Stick below the menu threshold does not move");
+    f.axes[0] = 0.7;
+    p.poll(0.0);
+    pads_test_move(p, pad, "right");
+    f.axes[0] = 0.35;
+    f.axes[1] = -0.65;
+    p.poll(0.3);
+    assert(len(p.take_moves()) == 0, "Stick repeat waits for its initial delay");
+    p.poll(0.11);
+    pads_test_move(p, pad, "right");
+    p.poll(0.125);
+    pads_test_move(p, pad, "right");
+    f.axes[0] = 0.29;
+    p.poll(0.0);
+    pads_test_move(p, pad, "up");
+    f.axes[0] = 0.0;
+    f.axes[1] = 0.0;
+    p.poll(1.0);
+    p.poll(1.0);
+    assert(len(p.take_moves()) == 0, "Releasing the stick ends repeat immediately");
+    f.axes[1] = 0.7;
+    p.poll(0.0);
+    pads_test_move(p, pad, "down");
+    p.poll(9.0);
+    pads_test_move(p, pad, "down");
+    assert(len(p.take_moves()) == 0, "A slow update emits at most one repeat");
+    headless_pad_unplug(f);
+    p.poll(1.0);
+    assert(len(p.take_moves()) == 0, "Unplugging ends repeat");
+}
+
+fn pads_test_repeat_clock() {
+    let f = headless_pad_plug("standard");
+    let p = OrbitPads();
+    f.axes[0] = 0.8;
+    p.poll(0.0);
+    pads_test_move(p, p.active(), "right");
+    let due = [4, 6, 7, 8, 9, 10, 12, 13, 14, 15];
+    let next = 0;
+    for (let tick=1; tick<=15; tick++) {
+        p.poll(0.1);
+        let moves = p.take_moves();
+        if (tick == due[next]) {
+            assert(len(moves) == 1, "Missing repeat at tick " + tick);
+            next++;
+        } else { assert(len(moves) == 0); }
+    }
+    p.poll(9.0);
+    pads_test_move(p, p.active(), "right");
+    p.poll(0.01);
+    assert(len(p.take_moves()) == 0, "A long frame does not queue a burst");
+    headless_pad_unplug(f);
+}
+
+fn pads_test_repeat_thresholds() {
+    let f = headless_pad_plug("standard");
+    let p = OrbitPads();
+    p.set_repeat(0.2, 0.0, 0.4, 0.125);
+    p.poll(0.0);
+    let pad = p.shown();
+    f.axes[0] = 0.21;
+    p.poll(0.0);
+    pads_test_move(p, pad, "right");
+    assert(p.active() == pad, "A custom menu threshold also wakes the pad");
+    f.axes[0] = 0.0;
+    p.poll(1.0);
+    p.poll(1.0);
+    assert(len(p.take_moves()) == 0, "A zero exit threshold still releases at neutral");
+    headless_pad_unplug(f);
+}
+
+fn pads_test_labels() {
+    let sony = headless_pad_plug("ps5");
+    let nintendo = headless_pad_plug("switchpro");
+    let gamecube = headless_pad_plug("gamecube");
+    let unknown = headless_pad_plug("new-kind");
+    sony.labels = {"a": "x", "b": "unknown", "y": ""};
+    nintendo.labels = {};
+    gamecube.labels = {};
+    unknown.labels = {};
+    let p = OrbitPads();
+    p.poll(0.0);
+    let list = p.list();
+    assert(p.label(list[0], "a") == "x", "The engine's label wins over a known pad kind");
+    assert(p.label(list[0], "b") == "circle" && p.label(list[0], "y") == "triangle",
+           "Empty or unknown engine labels fall back to the pad kind");
+    assert(p.label(list[1], "a") == "b" && p.label(list[1], "x") == "y", "Switch positions follow their letters");
+    assert(p.label(list[2], "b") == "x" && p.label(list[2], "x") == "b", "GameCube uses its own face layout");
+    assert(p.label(list[3], "a") == "south" && p.label(null, "y") == "north", "Unknown and absent pads use positions");
+    assert(p.label(list[0], "dpup") == "dpup", "Other control names stay canonical");
+    headless_pad_unplug(sony);
+    headless_pad_unplug(nintendo);
+    headless_pad_unplug(gamecube);
+    headless_pad_unplug(unknown);
+}
+
+fn pads_test_raw() {
+    let f = headless_pad_plug("unknown");
+    f.gamepad = false;
+    let j = love.joystick;
+    let old = {"axis_count": j.getAxisCount, "axis": j.getAxis, "hat_count": j.getHatCount, "hat": j.getHat};
+    j.getAxisCount = fn(id) { return 2; };
+    j.getAxis = fn(id, axis) { return f.axes[axis]; };
+    j.getHatCount = fn(id) { return 1; };
+    j.getHat = fn(id, hat) { return f.hat; };
+    j.getButtonCount = fn(id) { return 3; };
+    f.hat = 3;
+    f.axes[0] = -0.8;
+    f.buttons[0] = true;
+    let p = OrbitPads();
+    p.poll(0.0);
+    let pad = p.active();
+    let edges = p.take_edges();
+    assert(!pad.gamepad && p.stick(pad)[0] == -0.8 && p.stick(pad, "right")[0] == 0.0, "Raw axes map to the left stick");
+    assert(len(edges) == 3 && p.held(pad, 0) && p.held(pad, "dpup") && p.held(pad, "dpright"),
+           "Raw button and diagonal hat can be read together");
+    pads_test_edge(edges[0], pad, 0, true);
+    p.pressed(f.id, 0);
+    assert(len(p.take_edges()) == 0, "Raw callbacks also deduplicate");
+    f.buttons[0] = false;
+    f.hat = 0;
+    p.released(f.id, 0);
+    p.poll(0.0);
+    assert(len(p.take_edges()) == 3 && !p.held(pad, 0) && !p.held(pad, "dpup"), "Raw inputs release");
+    headless_pad_unplug(f);
+    j.getAxisCount = old.axis_count;
+    j.getAxis = old.axis;
+    j.getHatCount = old.hat_count;
+    j.getHat = old.hat;
+    delete(j, "getButtonCount");
+}
+
+fn pads_test_motors() {
+    let f = headless_pad_plug("standard");
+    let silent = headless_pad_plug("standard", false);
+    let p = OrbitPads();
+    p.poll(0.0);
+    let pads = p.list();
+    let pad = pads[0];
+    assert(!p.vibrate(null, 1.0, 1.0, 1.0) && !p.vibrate(pads[1], 1.0, 1.0, 1.0),
+           "Vibration needs a connected motor");
+    assert(p.vibrate(pad, 0.25, 0.75, 0.2), "Full-level vibration");
+    assert(f.rumbles[0][0] == 0.25 && f.rumbles[0][1] == 0.75 && f.rumbles[0][2] == 0.2, "Motor order and duration");
+    p.set_level(0.5);
+    assert(p.vibrate(pad, -1.0, 2.0, 0.4), "Scaled vibration");
+    assert(f.rumbles[1][0] == 0.0 && f.rumbles[1][1] == 0.5 && f.rumbles[1][2] == 0.4, "Clamped strengths scale independently");
+    p.set_level(0.0);
+    assert(f.rumbles[2][0] == 0.0 && f.rumbles[2][1] == 0.0 && f.rumbles[2][2] == 0.0, "Muting cancels a pulse");
+    assert(!p.vibrate(pad, 1.0, 1.0, 1.0) && len(f.rumbles) == 3, "Muted vibration sends nothing");
+    p.set_level(2.0);
+    assert(p.vibrate(pad, 1.0, 0.5, 0.25) && f.rumbles[3][0] == 1.0, "Level clamps at full");
+    assert(p.stop(pad) && f.rumbles[4][2] == 0.0, "Stop one pad");
+    assert(p.stop() && f.rumbles[5][2] == 0.0 && len(silent.rumbles) == 0, "Stop connected motors");
+    headless_pad_unplug(f);
+    p.poll(0.0);
+    assert(!p.vibrate(pad, 1.0, 1.0, 1.0) && !p.stop(pad) && !p.stop(), "Removed motors cannot be addressed");
+    headless_pad_unplug(silent);
+}
+
+fn pads_test_reset() {
+    let f = headless_pad_plug("standard");
+    let p = OrbitPads();
+    p.poll(0.0);
+    let pad = p.shown();
+    f.buttons.a = true;
+    f.axes[0] = 0.8;
+    f.axes[2] = 0.7;
+    f.axes[5] = 0.8;
+    p.pressed(f.id, "a");
+    p.vibrate(pad, 1.0, 1.0, 0.5);
+    p.reset();
+    assert(len(p.take_edges()) == 0 && len(p.take_moves()) == 0 && p.active() == null, "Focus reset drops pending input");
+    assert(f.rumbles[1][2] == 0.0, "Focus reset stops rumble");
+    p.pressed(f.id, "a");
+    for (let i = 0; i < 3; i++) { p.poll(1.0); }
+    assert(!p.held(pad, "a") && !p.held(pad, "righttrigger"), "Buttons and triggers held through reset stay blocked");
+    assert(p.stick(pad)[0] == 0.0 && p.stick(pad, "right")[0] == 0.0, "Both held sticks stay neutral");
+    assert(len(p.take_edges()) == 0 && len(p.take_moves()) == 0 && p.active() == null, "Held input cannot reactivate a pad");
+
+    f.buttons.a = false;
+    f.axes[0] = 0.0;
+    f.axes[2] = 0.0;
+    f.axes[5] = 0.0;
+    p.released(f.id, "a");
+    p.poll(0.0);
+    assert(len(p.take_edges()) == 0 && len(p.take_moves()) == 0, "Neutralizing blocked controls emits no events");
+    f.buttons.a = true;
+    f.axes[1] = -0.9;
+    f.axes[5] = 0.8;
+    p.poll(0.0);
+    let edges = p.take_edges();
+    assert(len(edges) == 2 && p.held(pad, "a") && p.held(pad, "righttrigger"), "Fresh presses work after neutral");
+    pads_test_move(p, pad, "up");
+    headless_pad_unplug(f);
+}
+
+fn pads_test_no_joystick() {
+    let old = love.joystick;
+    love.joystick = null;
+    let p = OrbitPads();
+    p.pressed(1, "a");
+    p.released(1, "a");
+    p.poll(1.0);
+    p.reset();
+    assert(len(p.list()) == 0 && len(p.take_edges()) == 0 && p.active() == null && !p.stop(),
+           "Missing joystick service is harmless");
+    love.joystick = old;
+}
+
+fn main() {
+    pads_test_discovery();
+    pads_test_callbacks();
+    pads_test_triggers();
+    pads_test_repeat();
+    pads_test_repeat_clock();
+    pads_test_repeat_thresholds();
+    pads_test_labels();
+    pads_test_raw();
+    pads_test_motors();
+    pads_test_reset();
+    pads_test_no_joystick();
+    print("OK\n");
+}

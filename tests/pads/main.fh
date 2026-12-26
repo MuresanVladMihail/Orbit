@@ -1,0 +1,95 @@
+# The CLove input fixture supplies two devices at load and three later.
+# Only its named virtual controllers receive pulses. Their right stick
+# echoes the motor levels, and full strength on both motors detaches one.
+include "../../orbit_2d.fh"
+
+let hub = null;
+let devices = {};
+let presses = {};
+let releases = {};
+
+fn love_joystickpressed(j) { hub.pressed(j[0], j[1]); }
+fn love_joystickreleased(j) { hub.released(j[0], j[1]); }
+
+fn read_pads(dt) {
+    hub.poll(dt);
+    let list = hub.take_plugged();
+    for (let i=0; i<len(list); i++) {
+        let pad = list[i];
+        if (string_starts_with(pad.name, "CLove test ")) {
+            assert(devices[pad.name] == null, "Duplicate device");
+            devices[pad.name] = pad;
+        }
+    }
+    let edges = hub.take_edges();
+    for (let i=0; i<len(edges); i++) {
+        let e = edges[i];
+        if (devices[e.pad.name] != e.pad) { continue; }
+        let seen = presses;
+        if (!e.down) { seen = releases; }
+        let key = e.pad.name + "/" + e.button;
+        assert(seen[key] == null, "Duplicate transition " + key);
+        seen[key] = true;
+    }
+    hub.take_moves();
+}
+
+fn love_load() {
+    assert(os_getenv("CLOVE_TEST_INPUT") == "gamepad", "Use tools/check-pads.sh");
+    hub = OrbitPads();
+    read_pads(0);
+    assert(len(devices) == 2, "Two devices before load");
+    return {"phase":0, "started":os_monotonic()};
+}
+
+fn love_update(dt, game) {
+    assert(os_monotonic() - game.started < 6, "Controller test timed out in phase " + game.phase);
+    read_pads(dt);
+    let ps = devices["CLove test DualSense"];
+    let xbox = devices["CLove test Xbox Series"];
+    let pro = devices["CLove test Switch Pro"];
+    if (game.phase == 0 && len(devices) == 5 && len(presses) == 5) {
+        assert(ps != null && xbox != null && pro != null, "Expected virtual gamepads");
+        assert(hub.label(ps, "a") == "cross" && hub.label(pro, "b") == "a");
+        assert(hub.label(xbox, "y") == "y" && !pro.motor);
+        assert(hub.held(devices["CLove test stick"], 2) && hub.held(devices["CLove test stick 2"], 3));
+        assert(hub.held(ps, "a") && hub.held(xbox, "y") && hub.held(pro, "b"));
+
+        # Two controller bindings move focus and confirm a choice.
+        let menu = OrbitMenuFocus([{"id":"one"}, {"id":"two"}]);
+        if (presses[xbox.name + "/y"]) { menu.action("down"); }
+        assert(presses[ps.name + "/a"] && menu.action("confirm") == "two");
+        let motion = OrbitMotion({"move":{"ease":"linear", "time":1}});
+        let marker = OrbitGlide(motion, "move", [0,0]);
+        marker.to([16,32]);
+        assert(marker.update(0.5) && marker.value[0] == 8 && marker.value[1] == 16);
+        assert(!marker.update(0.5) && marker.value[1] == 32);
+
+        let settings = OrbitSettings(OrbitRegistry("options", [
+            ["level", fn() { return OrbitOption([0.5, 1], 0.5, fn(v, start) { hub.set_level(v); }); }]
+        ]));
+        game.settings = settings;
+        assert(hub.vibrate(ps, 0.5, 1.0, 3.0));
+        game.phase = 1;
+    } elif (game.phase == 1) {
+        let echo = hub.stick(ps, "right");
+        if (math_abs(echo[0]-0.25) < 0.001 && math_abs(echo[1]-0.5) < 0.001) {
+            assert(hub.stop(ps));
+            game.phase = 2;
+        }
+    } elif (game.phase == 2 && releases[ps.name + "/a"]) {
+        assert(!hub.held(ps, "a") && game.settings.change("level", 1));
+        assert(hub.vibrate(xbox, 1.0, 1.0, 2.0));
+        game.phase = 3;
+    } elif (game.phase == 3 && !xbox.connected) {
+        let gone = hub.take_gone();
+        assert(len(gone) == 1 && gone[0] == xbox && !hub.held(xbox, "y"));
+        assert(releases[xbox.name + "/y"] && pro.connected);
+        print("ORBIT_PADS_OK\n");
+        game.phase = 4;
+        love.event.quit();
+    }
+    love.timer.sleep(5);
+}
+fn love_draw(game) {}
+fn main() {}

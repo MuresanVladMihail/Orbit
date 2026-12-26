@@ -1,0 +1,56 @@
+# OrbitFPS(period=0.5, clock=os_monotonic) measures wall time between frames.
+# Call tick() once per frame. When a period closes it returns the new reading.
+# The last complete reading stays in meter.last. Units are milliseconds except
+# for fps, period and the clock (seconds). Optionally bracket work with begin()
+# and finish(). Call reset() after an absence to leave that gap out.
+fn OrbitFPS(period=0.5, clock=null) {
+    assert(period > 0, "Expected a positive sampling period");
+    if (clock == null) { clock = os_monotonic; }
+    let m = {"last": null};
+    let previous = null;
+    let start = null;
+    let frames = 0;
+    let elapsed = 0.0;
+    let worst = 0.0;
+    let work = 0.0;
+
+    let clear = fn() {
+        frames = 0;
+        elapsed = 0.0;
+        worst = 0.0;
+        work = 0.0;
+    };
+    m.reset = fn() {
+        clear();
+        previous = null;
+        start = null;
+        m.last = null;
+    };
+    m.begin = fn() { start = clock(); };
+    m.finish = fn() {
+        if (start == null) { return; }
+        work = work + math_max(0.0, clock() - start);
+        start = null;
+    };
+    m.tick = fn() {
+        let now = clock();
+        if (previous == null || now < previous) {
+            clear();
+            previous = now;
+            return null;
+        }
+        let dt = now - previous;
+        previous = now;
+        frames++;
+        elapsed = elapsed + dt;
+        worst = math_max(worst, dt);
+        # A sum such as ten 0.05 s intervals can fall just short of 0.5.
+        if (period - elapsed > period * 0.000000000001) { return null; }
+        m.last = {"count": frames, "fps": frames / elapsed,
+                  "mean_ms": 1000.0 * elapsed / frames, "worst_ms": 1000.0 * worst,
+                  "work_ms": 1000.0 * work / frames};
+        clear();
+        return m.last;
+    };
+    return m;
+}

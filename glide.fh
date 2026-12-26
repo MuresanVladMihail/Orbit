@@ -1,0 +1,63 @@
+# OrbitGlide(motion, role, value) moves a number or array toward g.goal.
+# Call g.to(value) even every frame. A change starts at the current g.value.
+# g.to_as(value, role) changes the curve for one trip. g.set(value) snaps.
+# g.update(dt) returns true while moving. Each trip uses its starting role.
+fn OrbitGlide(motion, role, value) {
+    motion.role(role);
+    let g = {"role": role};
+    let s = {"tween": null};
+
+    let same = fn(a, b) {
+        if (type(a) == "array" && type(b) == "array") {
+            if (len(a) != len(b)) { return false; }
+            for (let i = 0; i < len(a); i++) {
+                if (a[i] != b[i]) { return false; }
+            }
+            return true;
+        }
+        return a == b;
+    };
+    let copy = fn(v) {
+        if (type(v) != "array") { return v; }
+        let out = [];
+        for (let i = 0; i < len(v); i++) { append(out, v[i]); }
+        return out;
+    };
+
+    g.to_as = fn(goal, name) {
+        if (same(goal, g.goal)) { return; }
+        let r = motion.role(name);
+        let target = copy(goal);
+        if (r.time <= 0.0) {
+            s.tween = null;
+            g.goal = target;
+            g.value = copy(target);
+            return;
+        }
+        s.tween = love.tween.new(g.value, target, r.time, r.ease);
+        g.goal = target;
+    };
+
+    g.to = fn(goal) { g.to_as(goal, g.role); };
+
+    g.set = fn(v) {
+        s.tween = null;
+        g.value = copy(v);
+        g.goal = copy(v);
+    };
+
+    g.update = fn(dt) {
+        if (s.tween == null) { return false; }
+        if (love.tween.update(s.tween, dt)) {
+            s.tween = null;
+            g.value = copy(g.goal);
+            return false;
+        }
+        g.value = love.tween.get(s.tween);
+        return true;
+    };
+
+    g.moving = fn() { return s.tween != null; };
+    g.set(value);
+    return g;
+}

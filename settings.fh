@@ -1,0 +1,70 @@
+# OrbitSettings(registry, store=null, file="settings.json") reads version 1
+# and applies every option once in registry order. Without a store it runs
+# in memory. get(id), set(id, value), change(id, -1 or 1) and reset() operate
+# on that instance. Changes apply immediately. Check dirty and error after
+# a failed write and retry with save(). Never overwrite a newer schema.
+fn OrbitSettings(registry, store=null, file="settings.json") {
+    let s = {"dirty": false, "error": ""};
+    let data = {};
+    let newer = false;
+    if (store != null) {
+        let read = store.read(file, 1);
+        s.error = store.error;
+        newer = s.error == "newer";
+        if (type(read) == "map") { data = read; }
+    }
+    if (type(data.values) != "map") { data.values = {}; }
+    let values = data.values;
+    s.get = fn(id) {
+        let option = registry.get(id);
+        let value = values[id];
+        if (!option.knows(value)) { return option.default; }
+        return value;
+    };
+    s.save = fn() {
+        if (newer) { return false; }
+        if (store == null) { return true; }
+        # A newer build may have opened this profile since startup.
+        store.read(file, 1);
+        if (store.error == "newer") {
+            newer = true;
+            s.error = store.error;
+            return false;
+        }
+        let ok = store.write(file, 1, data);
+        s.error = store.error;
+        s.dirty = !ok;
+        return ok;
+    };
+    let change = fn(option, value) {
+        if (!option.knows(value) || s.get(option.id) == value) { return false; }
+        values[option.id] = value;
+        if (option.apply != null) { option.apply(value, false); }
+        return true;
+    };
+    let save_changed = fn(changed) {
+        if (changed) {
+            s.dirty = store != null;
+            s.save();
+        }
+        return changed;
+    };
+    s.set = fn(id, value) { return save_changed(change(registry.get(id), value)); };
+    s.change = fn(id, dir) {
+        let option = registry.get(id);
+        return s.set(id, option.next(s.get(id), dir));
+    };
+    s.reset = fn() {
+        let changed = false;
+        for (let i = 0; i < registry.count; i++) {
+            let option = registry.at(i);
+            if (change(option, option.default)) { changed = true; }
+        }
+        return save_changed(changed);
+    };
+    for (let i = 0; i < registry.count; i++) {
+        let option = registry.at(i);
+        if (option.apply != null) { option.apply(s.get(option.id), true); }
+    }
+    return s;
+}

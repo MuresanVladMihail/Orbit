@@ -1,0 +1,51 @@
+include "love.fh"
+include "../../motion.fh"
+include "../../glide.fh"
+
+fn main() {
+    let m = OrbitMotion({
+        "slide":{"ease":"linear", "time":1, "off_time":0, "travel":0},
+        "spring":{"ease":"outBack", "time":2},
+        "snap":{"ease":"linear", "time":0, "off":"outSine"}
+    });
+    assert(m.at("slide", -1) == 0 && m.at("slide", 0.5) == 0.5 && m.at("slide", 5) == 1);
+    assert(m.ease("slide", -1) == 0 && m.ease("slide", 2) == 1);
+    assert(m.at("snap", 0.4, 0.5) == 0 && m.at("snap", 0.5, 0.5) == 1);
+    assert(m.loop("snap", 0) == 0.5 && m.loop("slide", 1.75) == 0.25);
+    assert(m.at("spring", 1.6) > 1);
+    assert(!pcall(m.role, "missing").ok);
+    let g = OrbitGlide(m, "slide", 0);
+    g.to(10);
+    assert(g.update(0.25) && g.value == 2.5);
+    g.to(10);
+    assert(!pcall(g.to_as, 8, "missing").ok && g.goal == 10);
+    assert(g.update(0.25) && g.value == 5);
+    g.to(1);
+    assert(g.value == 5 && g.update(0.5) && g.value == 3);
+    assert(!g.update(1.5) && g.value == 1 && !g.moving());
+    g.to(5);
+    g.set(9);
+    assert(!g.update(1) && g.goal == 9 && g.value == 9);
+    g.to_as(0, "snap");
+    assert(g.value == 0 && g.role == "slide");
+
+    let start = [2, 4];
+    let end = [8, 6];
+    let a = OrbitGlide(m, "slide", start);
+    start[0] = 50;
+    a.to(end);
+    end[1] = 40;
+    a.update(0.5);
+    assert(a.value[0] == 5 && a.value[1] == 5);
+    a.to([8, 6]);
+    m.reduce(true);
+    assert(!a.update(0.5) && a.value[0] == 8 && a.value[1] == 6);
+    a.to([3, 5]);
+    assert(!a.moving() && a.value[0] == 3);
+    assert(m.role("slide").travel == 0 && m.loop("slide", 0.1) == 0.5);
+    assert(m.role("spring").ease == "outCubic" && m.role("spring").time == 1.2);
+    assert(m.role("snap").ease == "outSine");
+    m.reduce(false);
+    assert(m.role("slide").travel == 1 && m.role("spring").ease == "outBack");
+    print("OK\n");
+}
