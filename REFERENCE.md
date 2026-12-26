@@ -512,14 +512,22 @@ pads.poll(0.016);
 let pad = pads.active();
 assert(pads.label(pad, "a") == "cross" && pads.held(pad, "a"));
 let menu = OrbitMenuFocus([{"id":"a"}, {"id":"b"}]);
+# Read all events, including frames with zero or several presses.
+pads.take_plugged();
 let moves = pads.take_moves();
-menu.action(moves[0].direction);
-assert(menu.id() == "b" && pads.take_edges()[0].down);
+for (let i=0; i<len(moves); i++) { menu.action(moves[i].direction); }
+let edges = pads.take_edges();
+let choice = null;
+for (let i=0; i<len(edges); i++) {
+    if (edges[i].down && edges[i].button == "a") { choice = menu.action("confirm"); }
+}
+assert(choice == "b");
 pads.set_level(0.5);
 assert(pads.vibrate(pad, 0.25, 0.75, 0.1));
 headless_pad_unplug(device);
 pads.poll(0.016);
-assert(pads.take_gone()[0].was_active);
+let gone = pads.take_gone();
+assert(len(gone) == 1 && gone[0].was_active);
 ```
 
 The example plugs in a test device. Real controllers are discovered automatically. Drain each queue every frame, even when discarding events.
