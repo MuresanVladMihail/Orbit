@@ -1,0 +1,40 @@
+# The first sample on return is a baseline. Each held binding has to
+# return to neutral, even when another binding keeps the same action down.
+include "love.fh"
+include "../../core.fh"
+
+fn main() {
+    let keys = {"space": true};
+    let input = OrbitInput(fn(key) { return keys[key] == true; });
+    input.bind("go", ["space", "a"]).bind("back", "b").bind("other", "a");
+    input.update();
+    assert(input.pressed("go"));
+    input.forget();
+    assert(!input.down("go") && !input.pressed("go") && !input.released("go"));
+    keys.b = true;
+    input.update();
+    assert(input.axis("back", "go") == 0 && !input.pressed("back"));
+    keys.a = true;
+    input.update();
+    assert(input.pressed("go") && input.pressed("other"));
+    keys.a = false;
+    input.update();
+    assert(input.released("go") && !input.down("back"));
+    keys.space = false;
+    keys.b = false;
+    input.update();
+    keys.b = true;
+    input.update();
+    assert(input.pressed("back"));
+    input.forget();
+    input.forget();
+    keys.space = true;
+    input.update();
+    assert(!input.down("back") && !input.down("go"));
+    keys.space = false;
+    input.update();
+    keys.space = true;
+    input.update();
+    assert(input.pressed("go"));
+    print("OK\n");
+}
