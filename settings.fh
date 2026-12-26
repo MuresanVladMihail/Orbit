@@ -24,6 +24,13 @@ fn OrbitSettings(registry, store=null, file="settings.json") {
     s.save = fn() {
         if (newer) { return false; }
         if (store == null) { return true; }
+        # A newer build may have opened this profile since startup.
+        store.read(file, 1);
+        if (store.error == "newer") {
+            newer = true;
+            s.error = store.error;
+            return false;
+        }
         let ok = store.write(file, 1, data);
         s.error = store.error;
         s.dirty = !ok;

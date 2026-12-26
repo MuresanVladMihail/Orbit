@@ -60,6 +60,9 @@ fn main() {
     let saved = store.read(file, 1);
     assert(saved.values.future == 7 && saved.keys.go[0] == "a");
     assert(store.write(file, 2, {"values":{"gain":0.5}}));
+    assert(live.set("gain", 1) && live.dirty && live.error == "newer",
+           "a schema upgrade after loading also blocks writes");
+    assert(!live.save() && store.read(file, 2).values.gain == 0.5);
     let newer = OrbitSettings(options, store, file);
     assert(newer.set("gain", 1) && !newer.save() && newer.dirty && newer.error == "newer");
     assert(store.read(file, 2).values.gain == 0.5, "newer schema untouched");
