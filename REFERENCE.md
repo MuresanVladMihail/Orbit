@@ -165,6 +165,8 @@ assert(orbit_same([orbit_round(2.5)], [3]) == "");
 
 The grid keeps its row-major array. Coordinates are pixels except for `set`, `tile_at` and the row-major source indices. A set bit blocks a matching mask. `move` slides a box along a wall. `flood` costs 5 per straight step and 7 per diagonal. A field uses four directions with unit costs. Finish a new field in slices before swapping it in.
 
+For replay compatibility, `clear` keeps the original floating-point traversal. A line exactly grazing a tile corner can give different answers in reverse if the crossing times round differently. Keep the endpoint order consistent when replaying a query.
+
 ```fh
 let grid = OrbitGrid(3, 2, [0, 1, 0, 0, 0, 0], 16);
 assert(!grid.clear(8, 8, 40, 8, 1));

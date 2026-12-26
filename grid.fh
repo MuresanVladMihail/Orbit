@@ -27,10 +27,10 @@
 #        wall (it should never) is not moved further in, and may leave.
 #
 #    g.clear(x0, y0, x1, y1, mask) -> true when no tile between the two pixel
-#        places has (bits & mask) != 0. Walks the tiles the line crosses (no
-#        tile may be skipped at a corner). The end tiles count too.
-#        A line that goes exactly through a corner is stopped by either tile
-#        beside that corner, so the answer is the same in both directions.
+#        places has (bits & mask) != 0. Walks the tiles the line crosses,
+#        including both end tiles.
+#        A tie visits both tiles beside the corner. Floating-point rounding
+#        can break a tie, so a grazing ray can differ in reverse.
 #        Cost aimed at: under 1 microsecond for 20 tiles.
 #
 #    g.flood(sources, mask, limit, out) -> out
@@ -211,8 +211,8 @@ fn OrbitGrid(w, h, bits, tile=16) {
     # From tile to tile along the line: ax and ay are how far along the line
     # (0 at the start, 1 at the end) the next border to the side and the next
     # border up or down lie; bx and by are one tile in that measure. Where the
-    # line goes exactly through a corner, both tiles beside the corner count,
-    # so the answer is the same in both directions. The borders are counted
+    # two crossing times compare equal, both side tiles count. Keep the
+    # original comparisons for replay compatibility. The borders are counted
     # (nx, ny), so the walk ends in the end tile whatever the rounding does.
 
     # the same walk for a line that starts or ends outside the map
