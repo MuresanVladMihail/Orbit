@@ -1,6 +1,6 @@
 # Orbit reference
 
-Every object of [Orbit](README.md), with a complete first program. [The visual guide](index.html) shows the two examples with their code.
+Every object of [Orbit](README.md), with a complete first program. [The visual guide](index.html) covers Sunskip and Harbor. [Pulse](examples/phone/main.fh) shows touch, pausing and saves.
 
 ## Install
 
@@ -347,6 +347,57 @@ sample(0.01, []);
 assert(result == "hold");
 ```
 
+### Focus and visibility
+
+Forward `love_focus(on)` to `away.focus(on)` and `love_visible(on)` to `away.visible(on)`. Call `update(dt)` every frame, including while paused. The first loss calls `on_leave("focus")` or `on_leave("hidden")`. When both signals are back, `on_back()` runs once. Keep the menu up until a new press. Check `accepts_input()` at the press callback to discard the click that returned focus.
+
+```fh
+let input = OrbitInput().bind("resume", "space");
+let pauses = 0;
+let paused = false;
+let away = OrbitAway(fn(why) {
+    pauses++;
+    paused = true;
+    input.forget();
+}, fn() { input.forget(); }, {"test":true, "has_window":false});
+away.focus(false);
+away.visible(false);
+away.focus(true);
+assert(away.away && pauses == 1);
+away.visible(true);
+assert(!away.away && !away.accepts_input());
+for (let i=0; i<4; i++) { away.update(0.1); input.update(); }
+assert(away.accepts_input() && paused);
+```
+
+By default Orbit checks desktop focus after two seconds if no focus event arrived. Pass `has_window` from the platform to skip this on phones. Hidden runs, screenshots and `{"scripted":true}` suppress the callbacks. Use `{"test":true}` to exercise them anyway. Call `mode_change()` before changing window mode, or `purchase(true)` before opening a system purchase dialog and `purchase(false)` when it closes. Visibility loss still counts. The game decides what to save, silence or pause.
+
+### Phone platform
+
+`OrbitPhone()` gets its safe rectangle in pixels from CLove. Divide by `pixels_per_point()` to place controls. `OrbitTouch` already does that. Set `c.organization` and `c.identity` in the game's `love_config`. Pass the platform to `OrbitStore` after checking `save_dir()`. An empty result means the engine has no writable directory available. The following example supplies the two phone calls to the test engine.
+
+```fh
+love.graphics.getDPIScale = fn() { return 3.0; };
+love.filesystem = {"getSaveDirectory":fn() { return "fixture"; }};
+let phone = OrbitPhone();
+assert(!phone.has_window() && !phone.can_quit());
+assert(phone.save_dir() == "fixture/");
+assert(phone.safe_area()[2] / phone.pixels_per_point() == 320);
+```
+
+### Phone preview on desktop
+
+`OrbitPhonePreview()` defaults to 852 by 393 points in landscape, insets of 59, 0, 59 and 21 points (left, top, right, bottom) and scale 1.5. `window_size()` gives the requested pixel size. At runtime the safe rectangle follows the actual window, rounded inward. Call `save_dir(game)` once to select a separate desktop save folder with a `-phone-preview` suffix.
+
+```fh
+let p = OrbitPhonePreview({"points":[393,852], "insets":[0,59,0,34], "scale":2});
+let pixels = p.window_size();
+love.graphics.getWidth = fn() { return pixels[0]; };
+love.graphics.getHeight = fn() { return pixels[1]; };
+assert(p.pixels_per_point() == 2);
+assert(p.safe_area()[1] == 118 && p.safe_area()[3] == 1518);
+```
+
 ## Verification
 
 Build from a local CLove checkout and run the plain FH tests from the Orbit root.
@@ -369,3 +420,21 @@ Run from the directory that holds `orbit.fh` with `CLOVE` set to the absolute pa
 ```
 
 The core and 2D tests print `CLOVE_TEST_OK` after drawing. Harbor prints `ORBIT_3D_OK` after checking model transforms, errors, fixed stepping, pause, body movement and revival. Check that the screenshot was written to confirm rendering completed.
+
+### Pulse on desktop and iOS
+
+For a desktop preview run `tools/shot.sh pulse-test.png 5 GAME=examples/phone ORBIT_PREVIEW=1`. For an iOS build, `tools/stage-phone.sh` copies the example and its dependencies to `.engine/phone-example`. This is a standalone game directory with a local `packages/orbit/`. Run the staging command again after a source change.
+
+To exercise the scripted driver, stage with `tools/stage-phone.sh --test`. It replaces the update loop in the copy, enables focus testing and counts native finger presses. With an iOS simulator build of CLove configured with `-DCLOVE_TEST_INPUT=ON`, set `CLOVE_TEST_INPUT=touch` on first launch. The driver checks native callbacks, drags the stick, taps the button, loses both focus and visibility, tests the return click and resumes on a fresh press. Expect `ORBIT_SAVED` with the horizontal position and `ORBIT_PAUSE_OK`. Relaunch the same installation with `ORBIT_READ` set to that position and the input fixture disabled. Expect `ORBIT_RESTORED`. Re-stage without `--test` for play.
+
+For a signed development build, run `tools/phone.sh GAME_DIR [SETTINGS_FILE]` on a Mac with Xcode, CMake and a configured signing team. Only `tools/phone.sh --install GAME_DIR [SETTINGS_FILE]` installs. It uses the chosen device and the game's existing bundle identifier to update the app in place. The helper never uninstalls or launches the app.
+
+Keep the settings file local and out of version control. The default is `GAME_DIR/tools/phone.settings`. Write one plain `KEY=value` per line without shell quoting. Spaces in values are allowed.
+
+| Setting | Meaning |
+| --- | --- |
+| `ENGINE_REPO`, `ENGINE_COMMIT` | Local CLove repository (absolute path or relative to the game) and a commit hash |
+| `APP_NAME`, `DISPLAY_NAME` | Executable name and optional home screen label |
+| `BUNDLE_ID`, `TEAM_ID` | App identifier and Xcode development team |
+| `VERSION`, `BUILD_NUMBER` | Release version and build number |
+| `DEVICE_ID` | Device identifier required only for installation |
