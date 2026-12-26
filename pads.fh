@@ -1,4 +1,7 @@
 # OrbitPads() discovers gamepads and joysticks. Call p.poll(dt) once per update.
+# Optional thresholds: trigger_on/off (0.50/0.40) and wake_on/off (0.45/0.25).
+# Triggers engage at trigger_on and release below trigger_off. A stick with
+# at least wake_on tilt can select a pad. The menu threshold can wake it sooner.
 # Forward love_joystickpressed/released(j) to p.pressed/released(j[0], j[1]).
 #
 # p.list() lists connected pads. p.active() is the last used pad, or null.
@@ -313,8 +316,18 @@ fn orbit_pads_take(state, name) {
     return queued;
 }
 
-fn OrbitPads() {
+fn OrbitPads(options=null) {
     let spec = orbit_pads_spec();
+    if (options != null) {
+        if (options.trigger_on != null) { spec.trigger_on = options.trigger_on; }
+        if (options.trigger_off != null) { spec.trigger_off = options.trigger_off; }
+        if (options.wake_on != null) { spec.wake_on = options.wake_on; }
+        if (options.wake_off != null) { spec.wake_off = options.wake_off; }
+        assert(spec.trigger_off > 0 && spec.trigger_off < spec.trigger_on && spec.trigger_on <= 1,
+               "Expected 0 < trigger_off < trigger_on <= 1");
+        assert(spec.wake_off >= 0 && spec.wake_on > spec.wake_off && spec.wake_on <= 1,
+               "Expected 0 <= wake_off < wake_on <= 1");
+    }
     let state = {"devices": [], "by_id": {}, "edges": [], "moves": [], "plugged": [], "gone": [],
                  "active": null, "repeat_pad": null, "direction": null, "remaining": 0.0, "level": 1.0};
     let p = {};

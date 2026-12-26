@@ -358,7 +358,64 @@ fn pads_test_no_joystick() {
     love.joystick = old;
 }
 
+fn pads_test_sensitivity() {
+    let source = headless_pad_plug("standard");
+    let options = {"trigger_on":0.30, "trigger_off":0.20, "wake_on":0.30, "wake_off":0.15};
+    let tuned = OrbitPads(options);
+    options.trigger_on = 0.9;
+    let defaults = OrbitPads();
+    source.axes[0] = 0.24;
+    source.axes[1] = -0.21;
+    tuned.poll();
+    defaults.poll();
+    assert(tuned.active() != null && defaults.active() == null, "Stick tilt is radial and local to the instance");
+    assert(tuned.stick(tuned.active())[0] == 0.24, "Activation never rescales the axis");
+    source.axes[0] = 0;
+    source.axes[1] = 0;
+    let pulls = [0.29, 0.30, 0.50, 0.40, 0.39, 0.20, 0.19];
+    let expected = [false, true, true, true, true, true, false];
+    let usual = [false, false, true, true, false, false, false];
+    for (let i=0; i<len(pulls); i++) {
+        source.axes[4] = pulls[i];
+        source.axes[5] = pulls[i];
+        tuned.poll();
+        defaults.poll();
+        let names = ["lefttrigger", "righttrigger"];
+        for (let k=0; k<len(names); k++) {
+            assert(tuned.held(tuned.shown(), names[k]) == expected[i]);
+            assert(defaults.held(defaults.shown(), names[k]) == usual[i]);
+        }
+    }
+    source.axes[2] = 0.32;
+    source.axes[5] = 0.31;
+    tuned.reset();
+    source.axes[2] = 0.20;
+    source.axes[5] = 0.21;
+    tuned.poll();
+    source.axes[2] = 0.8;
+    source.axes[5] = 0.9;
+    tuned.poll();
+    assert(tuned.active() == null && len(tuned.take_edges()) == 0, "Held through reset until the configured release");
+    source.axes[2] = 0.15;
+    source.axes[5] = 0.19;
+    tuned.poll();
+    source.axes[2] = 0.30;
+    tuned.poll();
+    assert(tuned.active() != null, "The right stick uses the same activation point");
+    source.axes[5] = 0.30;
+    tuned.poll();
+    assert(len(tuned.take_edges()) == 1, "A fresh pull at the threshold counts");
+    assert(!pcall(OrbitPads, {"trigger_on":0.3,"trigger_off":0.3}).ok);
+    assert(!pcall(OrbitPads, {"trigger_off":0}).ok);
+    assert(!pcall(OrbitPads, {"trigger_on":1.1}).ok);
+    assert(!pcall(OrbitPads, {"wake_off":-0.1}).ok);
+    assert(!pcall(OrbitPads, {"wake_on":0.25}).ok);
+    assert(!pcall(OrbitPads, {"wake_on":1.1}).ok);
+    headless_pad_unplug(source);
+}
+
 fn main() {
+    pads_test_sensitivity();
     pads_test_discovery();
     pads_test_callbacks();
     pads_test_triggers();
