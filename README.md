@@ -10,6 +10,11 @@ This repository is the one home of Orbit. Games copy it from here at a commit th
 
 [![Harbor 3D with a rover and a lighthouse](docs/harbor.png)](examples/3d/main.fh)
 
+## New in 0.3.1
+
+* [Gamepads](REFERENCE.md#gamepads) accept per-instance trigger and stick thresholds. Single-player games can give an active stick priority over other controllers.
+* [Timed sequences](REFERENCE.md#timed-sequences) handle panel timing, manual advance, skip and pause in plain FH.
+
 ## New in 0.3.0
 
 * [Gamepads](REFERENCE.md#gamepads) track the active controller, button labels, stick repeat and vibration.

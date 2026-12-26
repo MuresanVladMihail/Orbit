@@ -358,7 +358,265 @@ fn pads_test_no_joystick() {
     love.joystick = old;
 }
 
+fn pads_test_sensitivity() {
+    let source = headless_pad_plug("standard");
+    let options = {"trigger_on":0.30, "trigger_off":0.20, "wake_on":0.30, "wake_off":0.15};
+    let tuned = OrbitPads(options);
+    options.trigger_on = 0.9;
+    let defaults = OrbitPads();
+    source.axes[0] = 0.24;
+    source.axes[1] = -0.21;
+    tuned.poll();
+    defaults.poll();
+    assert(tuned.active() != null && defaults.active() == null, "Stick tilt is radial and local to the instance");
+    assert(tuned.stick(tuned.active())[0] == 0.24, "Activation never rescales the axis");
+    source.axes[0] = 0;
+    source.axes[1] = 0;
+    let pulls = [0.29, 0.30, 0.50, 0.40, 0.39, 0.20, 0.19];
+    let expected = [false, true, true, true, true, true, false];
+    let usual = [false, false, true, true, false, false, false];
+    for (let i=0; i<len(pulls); i++) {
+        source.axes[4] = pulls[i];
+        source.axes[5] = pulls[i];
+        tuned.poll();
+        defaults.poll();
+        let names = ["lefttrigger", "righttrigger"];
+        for (let k=0; k<len(names); k++) {
+            assert(tuned.held(tuned.shown(), names[k]) == expected[i]);
+            assert(defaults.held(defaults.shown(), names[k]) == usual[i]);
+        }
+    }
+    source.axes[2] = 0.32;
+    source.axes[5] = 0.31;
+    tuned.reset();
+    source.axes[2] = 0.20;
+    source.axes[5] = 0.21;
+    tuned.poll();
+    source.axes[2] = 0.8;
+    source.axes[5] = 0.9;
+    tuned.poll();
+    assert(tuned.active() == null && len(tuned.take_edges()) == 0, "Held through reset until the configured release");
+    source.axes[2] = 0.15;
+    source.axes[5] = 0.19;
+    tuned.poll();
+    source.axes[2] = 0.30;
+    tuned.poll();
+    assert(tuned.active() != null, "The right stick uses the same activation point");
+    source.axes[5] = 0.30;
+    tuned.poll();
+    assert(len(tuned.take_edges()) == 1, "A fresh pull at the threshold counts");
+    assert(!pcall(OrbitPads, {"trigger_on":0.3,"trigger_off":0.3}).ok);
+    assert(!pcall(OrbitPads, {"trigger_off":0}).ok);
+    assert(!pcall(OrbitPads, {"trigger_on":1.1}).ok);
+    assert(!pcall(OrbitPads, {"wake_off":-0.1}).ok);
+    assert(!pcall(OrbitPads, {"wake_on":0.25}).ok);
+    assert(!pcall(OrbitPads, {"wake_on":1.1}).ok);
+    headless_pad_unplug(source);
+}
+
+fn pads_test_priority() {
+    let a = headless_pad_plug("ps5");
+    let b = headless_pad_plug("xboxone");
+    let p = OrbitPads({"stick_priority":true, "wake_on":0.30, "trigger_on":0.30, "trigger_off":0.20});
+    a.axes[0] = 0.8;
+    p.poll();
+    let first = p.list()[0];
+    let other = p.list()[1];
+    pads_test_move(p, first, "right");
+    p.pressed(b.id, "a");
+    b.buttons.a = true;
+    p.poll(0.1);
+    assert(p.active() == first && !p.held(other,"a") && len(p.take_edges()) == 0,
+           "A second pad cannot inject an action or steal a walking stick");
+    b.buttons.a = false;
+    p.released(b.id, "a");
+    b.axes[5] = 0.35;
+    b.axes[1] = -0.8;
+    p.poll(0.3);
+    pads_test_move(p, first, "right");
+    assert(len(p.take_edges()) == 0 && !p.held(other,"righttrigger"), "A blocked press has no release edge");
+    a.axes[0] = 0;
+    p.poll();
+    pads_test_move(p, other, "up");
+    assert(p.active() == other && !p.held(other,"righttrigger"), "Handoff cannot replay a held trigger");
+    b.axes[5] = 0.19;
+    p.poll();
+    b.axes[5] = 0.30;
+    p.poll();
+    let edges = p.take_edges();
+    assert(len(edges) == 1);
+    pads_test_edge(edges[0], other, "righttrigger", true);
+    b.axes[5] = 0;
+    b.axes[1] = 0;
+    b.axes[2] = 0.30;
+    a.axes[0] = -1;
+    p.pressed(a.id, "x");
+    p.released(a.id, "x");
+    p.poll();
+    assert(p.active() == other, "Aim on the current controller wins a tie");
+    edges = p.take_edges();
+    assert(len(edges) == 1);
+    pads_test_edge(edges[0], other, "righttrigger", false);
+    b.axes[2] = 0;
+    a.axes[0] = 0;
+    p.pressed(a.id, "a");
+    p.released(a.id, "a");
+    p.poll();
+    edges = p.take_edges();
+    assert(p.active() == first && len(edges) == 2, "A fresh tap can take over at rest");
+    pads_test_edge(edges[0], first, "a", true);
+    pads_test_edge(edges[1], first, "a", false);
+    a.axes[0] = 0.7;
+    b.axes[0] = 0.9;
+    a.buttons.x = true;
+    p.poll();
+    assert(p.held(first,"x") && len(p.take_edges()) == 1);
+    p.pressed(b.id, "a");
+    headless_pad_unplug(a);
+    p.poll();
+    assert(p.take_gone()[0].was_active && p.active() == other, "Removing the owner transfers to a held stick");
+    edges = p.take_edges();
+    assert(len(edges) == 3);
+    pads_test_edge(edges[0], first, "x", false);
+    pads_test_edge(edges[1], other, "a", true);
+    pads_test_edge(edges[2], other, "a", false);
+    b.buttons.b = true;
+    p.reset();
+    p.poll();
+    assert(p.active() == null && len(p.take_edges()) == 0 && !p.held(other,"b"), "Reset requires neutral");
+    headless_pad_unplug(b);
+    p.poll();
+    assert(len(p.take_edges()) == 0);
+}
+
+fn pads_test_priority_transfer() {
+    let a = headless_pad_plug("standard");
+    let b = headless_pad_plug("standard");
+    let p = OrbitPads({"stick_priority":true});
+    a.axes[0] = 0.6;
+    b.axes[0] = 0.9;
+    p.pressed(b.id, "x");
+    p.released(b.id, "x");
+    p.poll();
+    assert(p.active().id == a.id && len(p.take_edges()) == 0, "Discovery order breaks a first-frame tie");
+    a.axes[0] = 0.30;
+    p.poll();
+    assert(p.active().id == a.id, "Stick stays active in the hysteresis band");
+    a.axes[0] = 0.24;
+    p.poll();
+    assert(p.active().id == b.id, "Release below the neutral threshold");
+    let other = p.active();
+    b.buttons.a = true;
+    p.poll();
+    assert(len(p.take_edges()) == 1);
+    let read = love.joystick.isDown;
+    love.joystick.isDown = fn(id, button) {
+        if (id == b.id) { error("Unavailable controller"); }
+        return read(id, button);
+    };
+    a.axes[0] = 0.7;
+    p.poll();
+    love.joystick.isDown = read;
+    assert(len(p.take_gone()) == 0 && other.connected && p.active().id == a.id,
+           "A failed read gives up priority without inventing a disconnect");
+    let edges = p.take_edges();
+    assert(len(edges) == 1);
+    pads_test_edge(edges[0], other, "a", false);
+    p.poll();
+    assert(!p.held(other,"a") && len(p.take_edges()) == 0, "A released action stays up through recovery");
+    headless_pad_unplug(a);
+    headless_pad_unplug(b);
+}
+
+fn pads_test_priority_recovery() {
+    let a = headless_pad_plug("standard");
+    let b = headless_pad_plug("standard");
+    let p = OrbitPads({"stick_priority":true});
+    a.axes[0] = 0.8;
+    b.buttons.a = true;
+    b.axes[5] = 0.7;
+    p.poll();
+    let other = p.take_plugged()[1];
+    assert(p.active().id == a.id && len(p.take_edges()) == 0);
+    let read = love.joystick.isDown;
+    love.joystick.isDown = fn(id, button) {
+        if (id == b.id && button == "x") { error("Incomplete sample"); }
+        return read(id, button);
+    };
+    b.axes[0] = 0.9;
+    b.buttons.b = true;
+    a.axes[0] = 0;
+    p.poll();
+    p.poll();
+    love.joystick.isDown = read;
+    assert(len(p.take_edges()) == 0 && p.stick(other)[0] == 0, "Discard partial samples");
+    p.pressed(b.id, "y");
+    p.released(b.id, "y");
+    p.poll();
+    p.poll();
+    assert(len(p.take_gone()) == 0 && len(p.take_plugged()) == 0 && p.list()[1] == other);
+    assert(p.active().id == a.id && !p.held(other,"a") && !p.held(other,"righttrigger"));
+    assert(len(p.take_edges()) == 0, "Recovery cannot replay a blocked press or trigger");
+    b.buttons.a = false;
+    b.buttons.b = false;
+    b.axes[0] = 0;
+    b.axes[5] = 0;
+    p.poll();
+    assert(len(p.take_edges()) == 0);
+    b.buttons.a = true;
+    b.axes[5] = 0.7;
+    p.poll();
+    assert(p.active() == other && len(p.take_edges()) == 2, "Fresh input works after neutral");
+    headless_pad_unplug(a);
+    headless_pad_unplug(b);
+}
+
+fn pads_test_fine_control() {
+    let a = headless_pad_plug("standard");
+    let b = headless_pad_plug("standard");
+    let limits = [0.20, 0.25];
+    let p = OrbitPads({"stick_priority":true, "wake_on":0.30, "wake_off":limits,
+                       "trigger_on":0.30, "trigger_off":0.20});
+    limits[0] = 0.29;
+    a.axes[0] = 0.8;
+    p.poll();
+    a.axes[0] = 0.16;
+    a.axes[1] = 0.16;
+    b.buttons.a = true;
+    p.poll();
+    assert(p.active().id == a.id && len(p.take_edges()) == 0, "A fine diagonal still has priority");
+    a.axes[0] = 0;
+    a.axes[1] = 0;
+    a.axes[2] = 0.19;
+    a.axes[3] = 0.19;
+    b.axes[5] = 0.35;
+    b.axes[0] = 0.9;
+    p.poll();
+    assert(p.active().id == a.id && len(p.take_edges()) == 0, "Fine aim can take over from walking on the same pad");
+    a.axes[2] = 0.25;
+    a.axes[3] = 0;
+    p.poll();
+    assert(p.active().id == a.id, "The active pad keeps the boundary");
+    a.axes[2] = 0.24;
+    p.poll();
+    assert(p.active().id == b.id && !p.held(p.active(),"a") && !p.held(p.active(),"righttrigger"),
+           "The right stick releases without a delayed action");
+    b.axes[0] = 0;
+    a.axes[2] = 0.29;
+    p.poll();
+    assert(p.active().id == b.id, "A resting pad needs the full activation threshold");
+    assert(!pcall(OrbitPads, {"wake_off":[0.1]}).ok);
+    assert(!pcall(OrbitPads, {"wake_off":[0.2,0.5]}).ok);
+    headless_pad_unplug(a);
+    headless_pad_unplug(b);
+}
+
 fn main() {
+    pads_test_priority_recovery();
+    pads_test_fine_control();
+    pads_test_priority_transfer();
+    pads_test_priority();
+    pads_test_sensitivity();
     pads_test_discovery();
     pads_test_callbacks();
     pads_test_triggers();

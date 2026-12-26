@@ -1,0 +1,35 @@
+include "../../sequence.fh"
+
+fn main() {
+    let durations = [0.5, 1, 0.125];
+    let seq = OrbitSequence(durations);
+    durations[0] = 3;
+    assert(seq.index == 0 && seq.age == 0 && seq.time == 0 && !seq.done);
+    assert(seq.update(0.25) == null && seq.time == 0.25);
+    seq.pause(true);
+    assert(seq.update(4, "skip") == null && seq.update(1, "next") == null);
+    assert(seq.age == 0.25 && seq.time == 0.25 && seq.index == 0);
+    seq.pause(false);
+    assert(seq.update(0.25, "next") == "next" && seq.index == 1, "Manual and timed advance count once");
+    assert(seq.time == 0 && seq.age == 0.5);
+    assert(seq.update(2) == "next" && seq.index == 2 && seq.time == 0, "A long frame cannot swallow a panel");
+    assert(seq.update(0.125) == "done" && seq.done && seq.index == 3);
+    assert(seq.update(1) == null && seq.update(0, "skip") == null && seq.age == 2.625);
+    seq.restart();
+    assert(seq.age == 0 && seq.time == 0 && !seq.done && !seq.paused);
+    assert(seq.update(0, "next") == "next" && seq.index == 1);
+    assert(seq.update(1, "skip") == "skip" && seq.done && seq.index == 3, "Skip wins a tie");
+    assert(seq.update(0, "next") == null, "Completion fires once");
+    let single = OrbitSequence([1]);
+    assert(single.update(0, "next") == "done");
+    single.pause(true);
+    single.restart();
+    assert(single.update(1) == "done" && single.age == 1);
+    assert(!pcall(OrbitSequence, []).ok);
+    assert(!pcall(OrbitSequence, [1, 0]).ok && !pcall(OrbitSequence, [-1]).ok);
+    assert(!pcall(OrbitSequence, ["bad"]).ok);
+    seq.restart();
+    assert(!pcall(seq.update, -1).ok && !pcall(seq.update, 0, "back").ok);
+    assert(seq.age == 0 && seq.index == 0);
+    print("OK\n");
+}

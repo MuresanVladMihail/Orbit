@@ -1,7 +1,13 @@
 # OrbitPads() discovers gamepads and joysticks. Call p.poll(dt) once per update.
+# Optional thresholds: trigger_on/off (0.50/0.40) and wake_on/off (0.45/0.25).
+# wake_off accepts one number or a [left, right] pair of neutral thresholds.
+# Triggers engage at trigger_on and release below trigger_off. A stick with
+# at least wake_on tilt can select a pad. The menu threshold can wake it sooner.
+# With stick_priority=true, poll() gives a held stick priority over presses
+# from other devices. Read active(), held() and the events after polling.
 # Forward love_joystickpressed/released(j) to p.pressed/released(j[0], j[1]).
 #
-# p.list() lists connected pads. p.active() is the last used pad, or null.
+# p.list() lists connected pads. p.active() is the selected pad, or null.
 # p.shown() falls back to the first connected pad for labels and prompts.
 # Treat pad records as read-only: id, kind, name, gamepad, motor, connected,
 # and was_active (set on removal). take_plugged() and take_gone() drain
@@ -43,7 +49,7 @@ fn orbit_pads_spec() {
                   "gamecube": "axby", "standard": "abxy", "xbox360": "abxy",
                   "xboxone": "abxy", "steam": "abxy"},
         "trigger_on": 0.5, "trigger_off": 0.4,
-        "wake_on": 0.45, "wake_off": 0.25,
+        "wake_on": 0.45, "wake_off": [0.25, 0.25],
         "repeat_on": 0.6, "repeat_off": 0.4, "repeat_delay": 0.4, "repeat_interval": 0.12
     };
 }
@@ -88,6 +94,8 @@ fn orbit_pads_add(state, j, id, spec) {
     let result = pcall(orbit_pads_device, j, id, spec);
     if (!result.ok) { return null; }
     let device = result.value;
+    device.accepted = device.held;
+    if (state.pending != null) { device.accepted = {}; }
     state.by_id[id] = device;
     append(state.devices, device);
     append(state.plugged, device.pad);
@@ -101,13 +109,25 @@ fn orbit_pads_edge(state, device, button, down) {
     if (down) {
         if (previous != null) { return; }
         device.held[button] = true;
-        state.active = device;
+        if (state.pending == null) { state.active = device; }
     } else {
         if (previous == null) { return; }
         delete(device.held, button);
         if (previous != true) { return; }
     }
-    append(state.edges, {"pad": device.pad, "button": button, "down": down});
+    let edge = {"pad": device.pad, "button": button, "down": down};
+    if (state.pending != null) { append(state.pending, edge); }
+    else { append(state.edges, edge); }
+}
+
+fn orbit_pads_release(state, device) {
+    let button = next_key(device.accepted, null);
+    while (button != null) {
+        if (device.accepted[button] == true) {
+            append(state.edges, {"pad": device.pad, "button": button, "down": false});
+        }
+        button = next_key(device.accepted, button);
+    }
 }
 
 fn orbit_pads_remove(state, index) {
@@ -117,13 +137,7 @@ fn orbit_pads_remove(state, index) {
     pad.connected = false;
     pad.was_active = state.active == device;
     if (pad.was_active) { state.active = null; }
-    let button = next_key(device.held, null);
-    while (button != null) {
-        if (device.held[button] == true) {
-            append(state.edges, {"pad": pad, "button": button, "down": false});
-        }
-        button = next_key(device.held, button);
-    }
+    orbit_pads_release(state, device);
     append(state.gone, pad);
 }
 
@@ -193,8 +207,8 @@ fn orbit_pads_raw_buttons(state, j, device, spec) {
 }
 
 fn orbit_pads_neutral(spec, side) {
-    if (side == 0) { return math_min(spec.wake_off, spec.repeat_off); }
-    return spec.wake_off;
+    if (side == 0) { return math_min(spec.wake_off[0], spec.repeat_off); }
+    return spec.wake_off[1];
 }
 
 fn orbit_pads_read_stick(state, device, side, x, y, spec) {
@@ -210,7 +224,12 @@ fn orbit_pads_read_stick(state, device, side, x, y, spec) {
     stick.y = math_max(-1.0, math_min(1.0, y));
     let on = spec.wake_on;
     if (side == 0) { on = math_min(on, spec.repeat_on); }
-    if (!stick.awake && tilt >= on * on) {
+    if (state.pending != null) {
+        # The player can switch between two fine movements on the same
+        # device without either stick crossing the takeover threshold.
+        if (state.active == device) { on = off; }
+        stick.awake = tilt > 0 && tilt >= on * on;
+    } elif (!stick.awake && tilt >= on * on) {
         stick.awake = true;
         state.active = device;
     }
@@ -233,6 +252,33 @@ fn orbit_pads_read(state, j, device, spec) {
         orbit_pads_read_stick(state, device, 0, x, y, spec);
         orbit_pads_raw_buttons(state, j, device, spec);
     }
+}
+
+# Resolve priority after sampling every device. A callback can arrive before
+# either stick has been read. Only an accepted press may produce a release.
+fn orbit_pads_priority(state) {
+    let owner = null;
+    for (let i=0; i<len(state.devices); i++) {
+        let device = state.devices[i];
+        if (!device.sticks[0].awake && !device.sticks[1].awake) { continue; }
+        if (owner == null || device == state.active) { owner = device; }
+    }
+    if (owner != null) { state.active = owner; }
+    for (let i=0; i<len(state.pending); i++) {
+        let edge = state.pending[i];
+        if (!edge.pad.connected) { continue; }
+        let device = state.by_id[edge.pad.id];
+        if (edge.down) {
+            if (owner != null && device != owner) { continue; }
+            device.accepted[edge.button] = true;
+            state.active = device;
+        } else {
+            if (device.accepted[edge.button] != true) { continue; }
+            delete(device.accepted, edge.button);
+        }
+        append(state.edges, edge);
+    }
+    if (len(state.pending) > 0) { state.pending = []; }
 }
 
 fn orbit_pads_direction(stick, direction, spec) {
@@ -307,24 +353,60 @@ fn orbit_pads_block(device, spec) {
     }
 }
 
+# A failed read is not an unplug. Drop the partial sample, then use the
+# first complete one to learn which controls must return to neutral.
+fn orbit_pads_suspend(state, device, spec) {
+    if (state.active == device) { state.active = null; }
+    orbit_pads_release(state, device);
+    device.accepted = {};
+    orbit_pads_block(device, spec);
+    for (let i=len(state.pending)-1; i>=0; i--) {
+        if (state.pending[i].pad == device.pad) { delete(state.pending, i); }
+    }
+}
+
 fn orbit_pads_take(state, name) {
     let queued = state[name];
     state[name] = [];
     return queued;
 }
 
-fn OrbitPads() {
+fn OrbitPads(options=null) {
     let spec = orbit_pads_spec();
+    if (options != null) {
+        if (options.trigger_on != null) { spec.trigger_on = options.trigger_on; }
+        if (options.trigger_off != null) { spec.trigger_off = options.trigger_off; }
+        if (options.wake_on != null) { spec.wake_on = options.wake_on; }
+        let off = options.wake_off;
+        if (type(off) == "array") {
+            assert(len(off) == 2, "Expected left and right neutral thresholds");
+            spec.wake_off = [off[0], off[1]];
+        } elif (off != null) { spec.wake_off = [off, off]; }
+        assert(spec.trigger_off > 0 && spec.trigger_off < spec.trigger_on && spec.trigger_on <= 1,
+               "Expected 0 < trigger_off < trigger_on <= 1");
+        for (let side=0; side<2; side++) {
+            let limit = spec.wake_off[side];
+            assert(limit >= 0 && limit < spec.wake_on && spec.wake_on <= 1,
+                   "Expected 0 <= wake_off < wake_on <= 1");
+        }
+    }
     let state = {"devices": [], "by_id": {}, "edges": [], "moves": [], "plugged": [], "gone": [],
                  "active": null, "repeat_pad": null, "direction": null, "remaining": 0.0, "level": 1.0};
+    if (options != null && options.stick_priority == true) { state.pending = []; }
     let p = {};
     p.poll = fn(dt=0.0) {
         let j = love.joystick;
         if (j == null || j.getJoysticks == null) { return; }
         orbit_pads_scan(state, j, spec);
         for (let i = 0; i < len(state.devices); i++) {
-            pcall(orbit_pads_read, state, j, state.devices[i], spec);
+            let device = state.devices[i];
+            let read = pcall(orbit_pads_read, state, j, device, spec);
+            if (state.pending != null && (!read.ok || device.retry)) {
+                orbit_pads_suspend(state, device, spec);
+                device.retry = !read.ok;
+            }
         }
+        if (state.pending != null) { orbit_pads_priority(state); }
         orbit_pads_repeat(state, spec, dt);
     };
     p.pressed = fn(id, button) { orbit_pads_callback(state, spec, id, button, true); };
@@ -351,7 +433,7 @@ fn OrbitPads() {
     p.held = fn(pad, button) {
         let device = orbit_pads_owned(state, pad);
         if (type(button) == "number") { button = tointeger(button); }
-        return device != null && device.held[button] == true;
+        return device != null && device.accepted[button] == true;
     };
     p.stick = fn(pad, side="left") {
         let device = orbit_pads_owned(state, pad);
@@ -402,7 +484,11 @@ fn OrbitPads() {
     };
     p.reset = fn() {
         p.poll(0.0);
-        for (let i = 0; i < len(state.devices); i++) { orbit_pads_block(state.devices[i], spec); }
+        for (let i = 0; i < len(state.devices); i++) {
+            orbit_pads_block(state.devices[i], spec);
+            if (state.pending != null) { state.devices[i].accepted = {}; }
+        }
+        if (state.pending != null) { state.pending = []; }
         state.active = null;
         state.repeat_pad = null;
         state.direction = null;

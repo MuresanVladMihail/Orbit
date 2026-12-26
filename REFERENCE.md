@@ -214,6 +214,25 @@ stage.pop();
 assert(stage.depth() == 1);
 ```
 
+### Timed sequences
+
+`OrbitSequence(durations)` copies a non-empty array of positive durations in seconds. Show panel zero on entry. Read `index`, `time` on this panel and `age` across panels. The caller supplies the pictures, text, sound and completion actions.
+
+```fh
+let panels = OrbitSequence([1.5, 2, 0.75]);
+assert(panels.update(0.5) == null && panels.index == 0);
+panels.pause(true);
+assert(panels.update(4) == null && panels.age == 0.5);
+panels.pause(false);
+assert(panels.update(0, "next") == "next" && panels.index == 1);
+assert(panels.update(2) == "next" && panels.time == 0);
+assert(panels.update(0.75) == "done" && panels.done);
+panels.restart();
+assert(panels.update(0, "skip") == "skip" && panels.done);
+```
+
+Call `update(dt, action)` once per frame. Omit the action to advance automatically. The result is null while waiting, paused or already finished. A timeout or `"next"` starts one new panel at time zero and returns `"next"`. A long frame still gives that panel its full duration. Leaving the final panel returns `"done"`. The `"skip"` action takes precedence and returns `"skip"`. Both completion results occur once. At that point `index` equals the panel count, so check `done` before indexing. `restart()` resets both clocks and clears pause.
+
 ### Options and settings
 
 An `OrbitOption` describes a choice with a default and a callback. Its values must be distinct strings, numbers or booleans. A choice wraps by default. Pass `false` as the fourth argument for a slider that stops at either end. The game supplies labels and decides which options to offer.
@@ -501,7 +520,7 @@ assert(!cursor.update(1) && cursor.value[1] == 80);
 
 ### Gamepads
 
-Call `poll(dt)` once per update. Forward `love_joystickpressed(j)` to `pads.pressed(j[0],j[1])` and `love_joystickreleased(j)` to `pads.released(j[0],j[1])` to keep taps between polls. The same transition seen twice counts once. `list()` gives connected devices. `active()` selects the last device used. `shown()` falls back to the first connected device, then null. Read `label(pad, button)` for a prompt. The engine's label takes precedence over the family fallback.
+Call `poll(dt)` once per update. Forward `love_joystickpressed(j)` to `pads.pressed(j[0],j[1])` and `love_joystickreleased(j)` to `pads.released(j[0],j[1])` to keep taps between polls. The same transition seen twice counts once. `list()` gives connected devices. By default, `active()` selects the last device used. `shown()` falls back to the first connected device, then null. Read `label(pad, button)` for a prompt. The engine's label takes precedence over the family fallback.
 
 ```fh
 let pads = OrbitPads();
@@ -538,7 +557,30 @@ The example plugs in a test device. Real controllers are discovered automaticall
 | `take_edges()` | `pad`, `button`, `down`. Map button names to actions in the game. |
 | `take_moves()` | `pad`, `direction` from the active left stick, ready for `menu.action` |
 
-Read `stick(pad, "left")` or `stick(pad, "right")` for two axes. Triggers press at 0.5 and release below 0.4. Menu repeat defaults to `set_repeat(0.6, 0.4, 0.4, 0.12)` for enter threshold, exit threshold, initial delay and interval in seconds. It emits at most one move per poll. Raw devices use numbered buttons, their first two axes and the first hat.
+Read `stick(pad, "left")` or `stick(pad, "right")` for two axes. The default trigger thresholds are 0.5 and 0.4. Menu repeat defaults to `set_repeat(0.6, 0.4, 0.4, 0.12)` for enter threshold, exit threshold, initial delay and interval in seconds. It emits at most one move per poll. Raw devices use numbered buttons, their first two axes and the first hat.
+
+Pass a map to `OrbitPads` to tune one reader. A trigger presses at or above `trigger_on` and releases below `trigger_off` (`0 < off < on <= 1`). By default, radial tilt activates either stick at `wake_on` and resets its activation at or below `wake_off` (`0 <= off < on <= 1`, defaults 0.45 and 0.25). Supply a single `wake_off` or a pair `[left, right]` for different dead zones. The left stick uses the lower of each wake and menu threshold. Axis values are unchanged. Apply movement curves in the game.
+
+```fh
+let pads = OrbitPads({"trigger_on":0.30, "trigger_off":0.20,
+                      "wake_on":0.30, "wake_off":[0.20,0.25], "stick_priority":true});
+let first = headless_pad_plug("standard");
+let other = headless_pad_plug("standard");
+first.axes[0] = 0.35;
+other.buttons.a = true;
+pads.poll(0.016);
+assert(pads.active().id == first.id && len(pads.take_edges()) == 0);
+first.axes[0] = 0;
+other.buttons.a = false;
+pads.poll(0.016);
+other.buttons.a = true;
+pads.poll(0.016);
+assert(pads.active().id == other.id && len(pads.take_edges()) == 1);
+```
+
+For one player with several controllers, `stick_priority` resolves input at the end of `poll`. Read events and held buttons after that call. The active device keeps control while either stick has nonzero tilt at or above its neutral threshold, even if the player switches sticks. In a tie, the active controller wins, then the first in the device list. A press on another device during that interval is ignored until released and pressed again. Releases of previously accepted buttons still arrive. When all sticks rest, a fresh button press can select any device.
+
+If the active device disconnects or a read fails in this mode, another tilted controller can take over. A read failure releases accepted buttons. A device still listed by the engine stays connected. Its first complete sample after a failure establishes which controls must return to neutral before acting again.
 
 `set_level(0..1)` scales future pulses. Zero stops vibration. `vibrate(pad, low, high, seconds)` reports whether the motors accepted a pulse. Use `stop(pad)` or `stop()` for all. Call `reset()` on focus loss and return to stop motors, clear actions and suppress held controls until neutral. Discovery events remain available.
 
