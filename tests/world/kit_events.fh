@@ -1,0 +1,94 @@
+# OrbitEvents (events.fh) in plain fh: emit() only writes
+# the list, take() hands it over once, send() calls the listeners in order,
+# count() counts since the start, and an unknown name stops the program.
+include "../../orbit_logic.fh"
+
+fn events_test_fails(f, a=null, b=null) {
+    let r = pcall(f, a, b);
+    assert(!r.ok, "this call should have stopped");
+    return "" + r.error;
+}
+
+fn main() {
+    let names = ["door_opened", "lamp_lit", "bell_rung"];
+    let ev = OrbitEvents(names);
+    assert(ev.names == names && ev.total == 0 && len(ev.log) == 0, "a new list is empty");
+    for (let i = 0; i < len(names); i++) {
+        assert(ev.number(names[i]) == i, "the number of " + names[i] + " is its place");
+        assert(ev.count(names[i]) == 0, "nothing counted yet");
+    }
+
+    # listeners hear nothing at emit(), only at send()
+    let heard = [];
+    ev.on("door_opened", fn(e) { append(heard, "first:" + e.name + ":" + e.door); });
+    ev.on("lamp_lit", fn(e) { append(heard, "lamp:" + e.lamp); });
+    ev.on("door_opened", fn(e) { append(heard, "second:" + e.no + ":" + e.door); });
+
+    let data = {"door": 2};
+    let back = ev.emit("door_opened", data);
+    assert(back == data && data.name == "door_opened" && data.no == 0 && data.door == 2,
+           "emit writes name and no on the map and gives it back");
+    ev.emit("bell_rung", {"times": 3});
+    ev.emit("lamp_lit", {"lamp": 7});
+    ev.emit("door_opened", {"door": 5});
+    assert(len(heard) == 0, "nobody is called at emit()");
+    assert(ev.total == 4 && ev.count("door_opened") == 2 && ev.count("lamp_lit") == 1 &&
+           ev.count("bell_rung") == 1, "counted at emit()");
+
+    # take: everything in the order of emit, once
+    let list = ev.take();
+    assert(len(list) == 4, "four events");
+    assert(list[0] == data && list[1].name == "bell_rung" && list[1].no == 2 && list[1].times == 3 &&
+           list[2].name == "lamp_lit" && list[3].door == 5, "in the order of emit");
+    assert(len(ev.take()) == 0 && len(ev.log) == 0, "a second take is empty");
+    append(list, {"name": "x", "no": 1, "lamp": 99});
+    assert(len(ev.log) == 0, "the caller owns the array it took");
+    delete(list, 4);
+
+    # send: per event, per listener in the order of on()
+    ev.send(list);
+    let want = ["first:door_opened:2", "second:0:2", "lamp:7", "first:door_opened:5", "second:0:5"];
+    assert(len(heard) == len(want), "five calls, not " + len(heard));
+    for (let i = 0; i < len(want); i++) { assert(heard[i] == want[i], "call " + i + ": " + heard[i]); }
+
+    # a listener that emits: the new event waits for the next take, and the
+    # list being sent does not grow
+    let chain = OrbitEvents(["a", "b"]);
+    let got = [];
+    chain.on("a", fn(e) {
+        append(got, "a");
+        chain.emit("b", {});
+    });
+    chain.on("b", fn(e) { append(got, "b"); });
+    chain.emit("a", {});
+    let first = chain.take();
+    chain.send(first);
+    assert(len(got) == 1 && got[0] == "a" && len(first) == 1, "b is not sent in the same round");
+    let second = chain.take();
+    assert(len(second) == 1 && second[0].name == "b", "b waits for the next take");
+    chain.send(second);
+    assert(len(got) == 2 && got[1] == "b", "b is heard in the next round");
+    assert(chain.count("a") == 1 && chain.count("b") == 1 && chain.total == 2, "counts since the start");
+
+    # sending the same list again calls the listeners again; counts stay
+    ev.send(list);
+    assert(len(heard) == 10 && ev.count("door_opened") == 2, "send does not count");
+
+    # unknown names stop with the name
+    let e = events_test_fails(ev.emit, "door_closed", {});
+    assert(string_find(e, "events: no event called door_closed") >= 0, "emit: " + e);
+    e = events_test_fails(ev.on, "door_closed", fn(x) {});
+    assert(string_find(e, "no event called door_closed") >= 0, "on: " + e);
+    e = events_test_fails(ev.count, "door_closed");
+    assert(string_find(e, "no event called door_closed") >= 0, "count: " + e);
+    e = events_test_fails(ev.number, "door_closed");
+    assert(string_find(e, "no event called door_closed") >= 0, "number: " + e);
+    assert(ev.total == 4 && len(ev.log) == 0, "a refused emit adds nothing");
+    e = events_test_fails(OrbitEvents, ["a", "b", "a"]);
+    assert(string_find(e, "events: two events called a") >= 0, "two events with one name: " + e);
+
+    # no names at all
+    let none = OrbitEvents([]);
+    assert(len(none.take()) == 0 && none.total == 0, "a list without names works");
+    print("OK\n");
+}

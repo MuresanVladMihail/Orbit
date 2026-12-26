@@ -1,0 +1,147 @@
+# OrbitAtlas (atlas.fh) with the stand-in engine of
+# love.fh: every frame and animation of .engine/fixtures/atlas.json is compared
+# with the JSON read separately; at() goes round or stays on the last frame;
+# unknown names and files stop with an error.
+include "love.fh"
+include "../../orbit_2d.fh"
+
+fn atlas_test_json(path) {
+    let f = io_open(path, "r");
+    assert(f != null, "cannot open " + path);
+    let text = io_read(f);
+    io_close(f);
+    return json_parse(text);
+}
+
+fn atlas_test_fails(f, a=null, b=null) {
+    let r = pcall(f, a, b);
+    assert(!r.ok, "this call should have stopped");
+    return "" + r.error;
+}
+
+# every frame: the numbers of the JSON, its name, its quad
+fn atlas_test_frames(atlas, raw, quads) {
+    let n = 0;
+    let name = next_key(raw.frames, null);
+    while (name != null) {
+        let want = raw.frames[name];
+        let f = atlas.frame(name);
+        assert(f.name == name && atlas.has(name) == true, "frame " + name + " has its name");
+        assert(f.x == want.x && f.y == want.y && f.w == want.w && f.h == want.h && f.ox == want.ox &&
+               f.oy == want.oy, "frame " + name + ": the numbers of the JSON");
+        assert(f.q.what == "quad" && f.q.x == want.x && f.q.y == want.y && f.q.w == want.w &&
+               f.q.h == want.h, "frame " + name + ": its quad");
+        assert(f == atlas.frame(name) && f == atlas.data.frames[name], "frame " + name + ": the same map every time");
+        let k = next_key(want, null);
+        while (k != null) {
+            assert(orbit_same(f[k], want[k]) == "", "frame " + name + ": the extra field " + k);
+            k = next_key(want, k);
+        }
+        n = n + 1;
+        name = next_key(raw.frames, name);
+    }
+    assert(n == len(atlas.data.frames) && n > 100, "every frame: " + n);
+    assert(quads.n == n && quads.iw == 256 && quads.ih == 256, "one quad per frame, on the whole picture");
+    return n;
+}
+
+# every animation: frames as maps, fps, loop, count, seconds; and at()
+fn atlas_test_anims(atlas, raw) {
+    let n = 0;
+    let loops = 0;
+    let name = next_key(raw.anims, null);
+    while (name != null) {
+        let want = raw.anims[name];
+        let a = atlas.anim(name);
+        let count = len(want.frames);
+        assert(a.name == name && a.count == count && len(a.frames) == count && a.fps == want.fps,
+               "animation " + name + ": name, count, fps");
+        assert(a.loop == (want.loop == true), "animation " + name + ": loop");
+        assert(math_abs(a.seconds - count * 1.0 / want.fps) < 0.000001, "animation " + name + ": seconds");
+        assert(a == atlas.anim(name), "animation " + name + ": the same map every time");
+        for (let k = 0; k < count; k++) {
+            assert(a.frames[k] == atlas.frame(want.frames[k]), "animation " + name + ": frame " + k + " is a frame map");
+            # the middle of frame k, in the first round and 100 rounds later
+            assert(atlas.at(a, (k + 0.5) / want.fps) == a.frames[k], "animation " + name + ": at() frame " + k);
+            let later = atlas.at(a, a.seconds * 100.0 + (k + 0.5) / want.fps);
+            if (a.loop) {
+                assert(later == a.frames[k], "looping " + name + ": round 100, frame " + k);
+            } else {
+                assert(later == a.frames[count - 1], "not looping " + name + ": stays on the last frame");
+            }
+        }
+        # just after one round
+        let after = atlas.at(a, a.seconds + 0.5 / want.fps);
+        if (a.loop) {
+            assert(after == a.frames[0], "looping " + name + ": goes round to the first frame");
+            loops = loops + 1;
+        } else {
+            assert(after == a.frames[count - 1], "not looping " + name + ": the last frame");
+        }
+        assert(atlas.at(a, 0) == a.frames[0] && atlas.at(a, 0.0) == a.frames[0], "animation " + name + ": at 0");
+        assert(atlas.at(a, -1.0) == a.frames[0] && atlas.at(a, -0.001) == a.frames[0] &&
+               atlas.at(a, -1000.5) == a.frames[0], "animation " + name + ": a time below 0 counts as 0");
+        n = n + 1;
+        name = next_key(raw.anims, name);
+    }
+    return [n, loops];
+}
+
+fn main() {
+    # the engine calls the atlas makes
+    let quads = {"n": 0, "iw": 0, "ih": 0};
+    let make_quad = love.graphics.newQuad;
+    love.graphics.newQuad = fn(x, y, w, h, iw, ih) {
+        quads.n = quads.n + 1;
+        quads.iw = iw;
+        quads.ih = ih;
+        return make_quad(x, y, w, h, iw, ih);
+    };
+    let filters = [];
+    love.image.setFilter = fn(image, min, mag) { append(filters, [image, min, mag]); };
+
+    let path = ".engine/fixtures/atlas.json";
+    let atlas = OrbitAtlas(path);
+    let raw = atlas_test_json(path);
+
+    # the picture beside the JSON, with the filter "nearest"
+    assert(atlas.image.what == "image" && atlas.image.path == ".engine/fixtures/" + raw.image, "the picture beside the JSON");
+    assert(atlas.w == 256 && atlas.h == 256, "its size: " + atlas.w + " x " + atlas.h);
+    assert(len(filters) == 1 && filters[0][0] == atlas.image && filters[0][1] == "nearest" &&
+           filters[0][2] == "nearest", "the filter is nearest");
+    assert(type(atlas.data.sheets) == "map" && atlas.data.image == raw.image, "atlas.data is the whole JSON");
+
+    let frames = atlas_test_frames(atlas, raw, quads);
+    let anims = atlas_test_anims(atlas, raw);
+    assert(anims[0] == len(raw.anims) && anims[0] >= 2, "every animation: " + anims[0]);
+    assert(anims[1] > 0 && anims[1] < anims[0], "looping and not looping ones: " + anims[1] + " loop");
+    print("atlas: " + frames + " frames, " + anims[0] + " animations (" + anims[1] + " looping)\n");
+
+    # an extra field comes with the frame (the hand of a figure, if the atlas has one)
+    let name = next_key(raw.frames, null);
+    let extra = 0;
+    while (name != null) {
+        if (raw.frames[name].hand != null) {
+            assert(atlas.frame(name).hand[0] == raw.frames[name].hand[0], "the extra field hand");
+            extra = extra + 1;
+        }
+        name = next_key(raw.frames, name);
+    }
+    print("atlas: " + extra + " frames with an extra field\n");
+
+    # unknown names and files stop with the name
+    assert(atlas.has("no/such_frame") == false, "has: no");
+    let e = atlas_test_fails(atlas.frame, "no/such_frame");
+    assert(string_find(e, "atlas: no frame called no/such_frame") >= 0, "frame: " + e);
+    e = atlas_test_fails(atlas.anim, "no/such_anim");
+    assert(string_find(e, "atlas: no animation called no/such_anim") >= 0, "anim: " + e);
+    e = atlas_test_fails(OrbitAtlas, "data/no_such_atlas.json");
+    assert(string_find(e, "atlas: cannot read data/no_such_atlas.json") >= 0, "no file: " + e);
+    e = atlas_test_fails(OrbitAtlas, ".engine/fixtures/empty.json");
+    assert(string_find(e, "has no image or no frames") >= 0, "a JSON that is no atlas: " + e);
+
+    # the folder of a path
+    assert(orbit_atlas_folder("data/a.json") == "data/" && orbit_atlas_folder("a.json") == "" &&
+           orbit_atlas_folder("/x/y/z.json") == "/x/y/" && orbit_atlas_folder("x/") == "x/", "the folder of a path");
+    print("OK\n");
+}

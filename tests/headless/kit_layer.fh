@@ -1,0 +1,215 @@
+# OrbitLayer (layer.fh) with the stand-in engine of
+# love.fh. Every batch.add and batch.setColor is written down, so the test
+# sees the order of the sprites (by row, ties in the order of add), what each
+# sprite gets (place, flip, scale, colour with the flash packed into red),
+# what is dropped when the layer is full, and that begin() forgets a picture
+# that was never drawn.
+include "love.fh"
+include "../../orbit_2d.fh"
+
+# The stand-in's batch functions, replaced by ones that write down. The
+# layer takes them when it is made: call this before OrbitLayer().
+fn layer_test_spy() {
+    let spy = {"adds": [], "colors": [], "draws": [], "shaders": [], "color": [1, 1, 1, 1]};
+    love.graphics.batch.add = fn(batch, q, x=0, y=0, r=0, sx=1, sy=1, ox=0, oy=0) {
+        append(spy.adds, {"q": q, "x": x, "y": y, "r": r, "sx": sx, "sy": sy, "ox": ox, "oy": oy,
+                          "color": spy.color});
+        HEADLESS.sprites = HEADLESS.sprites + 1;
+    };
+    love.graphics.batch.setColor = fn(batch, r=null, g=null, b=null, a=null) {
+        append(spy.colors, [r, g, b, a]);
+        spy.color = [r, g, b, a];
+    };
+    love.graphics.draw = fn(what, x=0, y=0) {
+        append(spy.draws, [what, x, y]);
+        HEADLESS.draws = HEADLESS.draws + 1;
+    };
+    love.graphics.setShader = fn(s=null) { append(spy.shaders, s); };
+    spy.forget = fn() {
+        spy.adds = [];
+        spy.colors = [];
+        spy.draws = [];
+        spy.shaders = [];
+    };
+    return spy;
+}
+
+# the x of every sprite drawn (the tests give each sprite its own x)
+fn layer_test_xs(spy) {
+    let out = [];
+    for (let i = 0; i < len(spy.adds); i++) { append(out, spy.adds[i].x); }
+    return out;
+}
+
+fn layer_test_list(got, want, what) {
+    assert(len(got) == len(want), what + ": " + json_stringify(got) + ", not " + json_stringify(want));
+    for (let i = 0; i < len(want); i++) {
+        assert(got[i] == want[i], what + ": " + json_stringify(got) + ", not " + json_stringify(want));
+    }
+}
+
+fn layer_test_order(atlas, spy) {
+    let f = atlas.frame("font_small/c65");
+    let layer = OrbitLayer(atlas, 100, 20);
+
+    # rows 0 .. 19; x tells the sprites apart
+    layer.begin(0);
+    let rows = [5, 2, 5, 0, 2, 9, 19, 0, 5];
+    for (let i = 0; i < len(rows); i++) { layer.add(f, 100 + i, 0, rows[i]); }
+    assert(layer.count == 0 && layer.dropped == 0, "count is set by draw()");
+    layer.draw();
+    assert(layer.count == 9, "nine drawn");
+    layer_test_list(layer_test_xs(spy), [103, 107, 101, 104, 100, 102, 108, 105, 106], "by row, ties in add order");
+
+    # rows count from `top`; above the picture is the first row, below the last
+    spy.forget();
+    layer.begin(100);
+    layer.add(f, 1, 0, 150);     # row 50: below, the last row
+    layer.add(f, 2, 0, 105);     # row 5
+    layer.add(f, 3, 0, 40);      # above: row 0
+    layer.add(f, 4, 0, 100);     # row 0
+    layer.add(f, 5, 0, 119);     # row 19, the last
+    layer.add(f, 6, 0, 119.9);   # row 19 (a decimal row counts as the row it is in)
+    layer.add(f, 7, 0, 100.5);   # row 0
+    layer.add(f, 8, 0, -3000);   # above
+    layer.draw();
+    layer_test_list(layer_test_xs(spy), [3, 4, 7, 8, 2, 1, 5, 6], "rows from top, outside to the edge rows");
+
+    # many sprites by chance: rows never go back, ties keep the order of add
+    spy.forget();
+    let rng = OrbitRandom([12]);
+    let big = OrbitLayer(atlas, 1000, 270);
+    big.begin(-10);
+    let row_of = [];
+    for (let i = 0; i < 1000; i++) {
+        let row = rng.between(-40, 300);
+        append(row_of, orbit_clamp(row + 10, 0, 269));
+        big.add(f, i, 0, row);
+    }
+    big.draw();
+    assert(big.count == 1000 && len(spy.adds) == 1000, "1000 drawn");
+    for (let i = 1; i < 1000; i++) {
+        let a = spy.adds[i - 1].x;
+        let b = spy.adds[i].x;
+        assert(row_of[a] < row_of[b] || (row_of[a] == row_of[b] && a < b),
+               "sprite " + b + " after " + a + ": rows " + row_of[a] + ", " + row_of[b]);
+    }
+}
+
+fn layer_test_sprite(atlas, spy) {
+    let f = atlas.frame("sample");
+    let layer = OrbitLayer(atlas, 10, 10);
+    spy.forget();
+    layer.begin(0);
+    layer.add(f, 30, 40, 3);
+    layer.add(f, 31, 41, 4, true);
+    layer.add(f, 32, 42, 5, true, 2, 3);
+    layer.add(f, 33, 43, 6, false, 0.5, 0.5, 0.25, 0.5, 0.75, 0.6);
+    layer.draw();
+    assert(len(spy.adds) == 4, "four sprites");
+    let s = spy.adds[0];
+    assert(s.q == f.q && s.x == 30 && s.y == 40 && s.r == 0 && s.sx == 1 && s.sy == 1 && s.ox == f.ox &&
+           s.oy == f.oy, "add(frame, x, y, row): the anchor at x, y, no flip, scale 1");
+    layer_test_list(s.color, [1, 1, 1, 1], "add(frame, x, y, row) is white");
+    assert(spy.adds[1].sx == -1 && spy.adds[1].sy == 1 && spy.adds[1].ox == f.ox, "flip mirrors around the anchor");
+    assert(spy.adds[2].sx == -2 && spy.adds[2].sy == 3, "flip with a scale");
+    assert(spy.adds[3].sx == 0.5 && spy.adds[3].sy == 0.5, "scale");
+    layer_test_list(spy.adds[3].color, [0.25, 0.5, 0.75, 0.6], "the colour of a sprite");
+
+    # the batch is told a colour only when it changes, and white at the end
+    layer_test_list(spy.colors[0], [1, 1, 1, 1], "the first colour");
+    assert(len(spy.colors) == 3, "white, the tinted one, and null at the end: " + len(spy.colors));
+    layer_test_list(spy.colors[2], [null, null, null, null], "the batch gets back its own colour");
+
+    # one draw at 0, 0 with the layer's shader, then the default shader
+    assert(len(spy.draws) == 1 && spy.draws[0][1] == 0 && spy.draws[0][2] == 0, "one draw at 0, 0");
+    assert(spy.draws[0][0].what == "batch", "the batch is drawn");
+    assert(len(spy.shaders) == 2 && spy.shaders[0] != null && spy.shaders[1] == null, "its shader, then none");
+}
+
+# red = r + 2 * n with n = flash in 255 steps; the shader takes n out again
+fn layer_test_unpack(red) {
+    let n = math_floor(red * 0.5 + 0.25);
+    return [tointeger(n), red - 2.0 * n];
+}
+
+fn layer_test_flash(atlas, spy) {
+    let f = atlas.frame("font_small/c65");
+    let layer = OrbitLayer(atlas, 20, 4);
+    spy.forget();
+    layer.begin(0);
+    let cases = [[1.0, 1.0, 255], [0.5, 1.0, 255], [0.0, 1.0, 255], [1.0, 0.5, 128], [0.3, 0.25, 64],
+                 [1.0, 0.0, 0], [0.7, 2.0, 255], [0.0, 0.002, 1], [1.0, 0.001, 0], [0.2, -0.5, 0]];
+    for (let i = 0; i < len(cases); i++) {
+        layer.add(f, i, 0, 0, false, 1, 1, cases[i][0], 0.4, 0.6, 0.8, cases[i][1]);
+    }
+    layer.draw();
+    for (let i = 0; i < len(cases); i++) {
+        let c = spy.adds[i].color;
+        let back = layer_test_unpack(c[0]);
+        assert(back[0] == cases[i][2], "flash " + cases[i][1] + " is " + back[0] + " of 255, not " + cases[i][2]);
+        assert(math_abs(back[1] - cases[i][0]) < 0.000001, "the red under the flash comes back: " + back[1]);
+        assert(c[1] == 0.4 && c[2] == 0.6 && c[3] == 0.8, "green, blue, alpha are kept with a flash");
+    }
+}
+
+fn layer_test_full_and_begin(atlas, spy) {
+    let f = atlas.frame("font_small/c65");
+    let layer = OrbitLayer(atlas, 3, 10);
+
+    # full: the first ones stay, the rest are counted
+    spy.forget();
+    layer.begin(0);
+    for (let i = 0; i < 5; i++) { layer.add(f, i, 0, 9 - i); }
+    assert(layer.dropped == 2, "two dropped");
+    layer.draw();
+    assert(layer.count == 3 && layer.dropped == 2, "three drawn, two dropped");
+    layer_test_list(layer_test_xs(spy), [2, 1, 0], "the first three, by row");
+    layer.begin(0);
+    assert(layer.dropped == 0 && layer.count == 0, "begin() sets both to 0");
+
+    # a second draw without add draws nothing
+    spy.forget();
+    layer.draw();
+    assert(layer.count == 0 && len(spy.adds) == 0 && len(spy.draws) == 0, "nothing after a draw");
+
+    # begin() forgets a picture that was never drawn
+    spy.forget();
+    layer.begin(0);
+    layer.add(f, 1, 0, 5);
+    layer.add(f, 2, 0, 5);
+    layer.add(f, 3, 0, 7);
+    layer.begin(0);
+    layer.add(f, 4, 0, 5);
+    layer.draw();
+    layer_test_list(layer_test_xs(spy), [4], "only the sprite of the new picture");
+    assert(layer.count == 1, "count of the new picture");
+
+    # ... also when it was full, and the next picture can fill it again
+    spy.forget();
+    layer.begin(0);
+    for (let i = 0; i < 4; i++) { layer.add(f, 10 + i, 0, i); }
+    layer.begin(5);
+    layer.add(f, 20, 0, 9);      # row 4
+    layer.add(f, 21, 0, 5);      # row 0
+    layer.add(f, 22, 0, 0);      # above: row 0, after 21
+    layer.draw();
+    layer_test_list(layer_test_xs(spy), [21, 22, 20], "a full picture is forgotten too");
+    assert(layer.dropped == 0, "nothing dropped in the new picture");
+
+    # a size or a height of 0 stops
+    let bad = pcall(OrbitLayer, atlas, 0, 10);
+    assert(!bad.ok && string_find("" + bad.error, "layer: size and height must be above 0") >= 0, "size 0");
+    bad = pcall(OrbitLayer, atlas, 10, 0);
+    assert(!bad.ok, "height 0");
+}
+
+fn main() {
+    let spy = layer_test_spy();
+    let atlas = OrbitAtlas(".engine/fixtures/atlas.json");
+    layer_test_order(atlas, spy);
+    layer_test_sprite(atlas, spy);
+    layer_test_flash(atlas, spy);
+    layer_test_full_and_begin(atlas, spy);
+    print("OK\n");
+}

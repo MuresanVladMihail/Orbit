@@ -1,0 +1,77 @@
+# OrbitRegistry (registry.fh) in plain fh: each constructor
+# runs once, `id` and `n` are written on the member, get / at / has answer,
+# and every wrong use stops with the family's name in the error.
+include "../../orbit_logic.fh"
+
+# a list of members whose constructors count how often they ran
+fn registry_test_list(calls) {
+    let list = [];
+    let names = ["hammer", "saw", "drill", "file"];
+    for (let i = 0; i < len(names); i++) {
+        let name = names[i];
+        append(list, [name, fn() {
+            calls[name] = calls[name] + 1;
+            return {"made_as": name, "weight": len(name)};
+        }]);
+        calls[name] = 0;
+    }
+    return list;
+}
+
+# the error of a call that must fail (the text, or stops if it worked)
+fn registry_test_fails(f, a=null, b=null) {
+    let r = pcall(f, a, b);
+    assert(!r.ok, "this call should have stopped");
+    return "" + r.error;
+}
+
+fn main() {
+    let calls = {};
+    let r = OrbitRegistry("tools", registry_test_list(calls));
+
+    # the list as it was given: names, numbers, one call each
+    assert(r.family == "tools" && r.count == 4 && len(r.kinds) == 4, "four members");
+    let names = ["hammer", "saw", "drill", "file"];
+    for (let i = 0; i < len(names); i++) {
+        let k = r.kinds[i];
+        assert(k.id == names[i] && k.n == i && k.made_as == names[i], "member " + i + " is " + names[i]);
+        assert(calls[names[i]] == 1, "the constructor of " + names[i] + " ran once");
+        assert(r.get(names[i]) == k && r.at(i) == k && r.by_id[names[i]] == k, "get, at, by_id: " + names[i]);
+        assert(r.has(names[i]) == true, "has " + names[i]);
+    }
+
+    # one shared object per member: get gives the same map every time
+    let saw = r.get("saw");
+    saw.used = 3;
+    assert(r.get("saw").used == 3 && r.at(1).used == 3, "the same map every time");
+    for (let i = 0; i < len(names); i++) { assert(calls[names[i]] == 1, "get and at make nothing new"); }
+
+    # questions without a member
+    assert(r.has("chisel") == false, "has: no chisel");
+    let e = registry_test_fails(r.get, "chisel");
+    assert(string_find(e, "tools: no member called chisel") >= 0, "get of no member: " + e);
+    e = registry_test_fails(r.at, 4);
+    assert(string_find(e, "tools: no member number 4") >= 0, "at past the end: " + e);
+    e = registry_test_fails(r.at, -1);
+    assert(string_find(e, "no member number -1") >= 0, "at below 0: " + e);
+
+    # wrong lists stop with the family's name
+    let twice = [["a", fn() { return {}; }], ["b", fn() { return {}; }], ["a", fn() { return {}; }]];
+    e = registry_test_fails(OrbitRegistry, "parts", twice);
+    assert(string_find(e, "parts: two members called a") >= 0, "two members with one name: " + e);
+    let no_map = [["a", fn() { return {}; }], ["b", fn() { return 5; }]];
+    e = registry_test_fails(OrbitRegistry, "parts", no_map);
+    assert(string_find(e, "parts: the constructor of b gave no map") >= 0, "a constructor without a map: " + e);
+
+    # an empty family
+    let empty = OrbitRegistry("nothing", []);
+    assert(empty.count == 0 && len(empty.kinds) == 0 && empty.has("a") == false, "an empty family");
+    e = registry_test_fails(empty.at, 0);
+    assert(string_find(e, "nothing: no member number 0") >= 0, "an empty family has no member 0");
+
+    # two registries do not share anything
+    let calls2 = {};
+    let other = OrbitRegistry("more tools", registry_test_list(calls2));
+    assert(other.get("saw") != r.get("saw") && other.get("saw").used == null, "a second registry has its own members");
+    print("OK\n");
+}

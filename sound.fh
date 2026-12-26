@@ -1,0 +1,463 @@
+# ============================================================================
+#  OrbitSound -- sound effects with voices, takes, stacking and priorities.
+#
+#    let sound = OrbitSound(table, folder)
+#        table   the parsed sound table: {"master": 0.65, "mix": {...},
+#                "sounds": {name: row}}; a row has "files" (the takes, in
+#                order; [] when none is made yet), "level", "priority" (5
+#                always plays, 1 goes first), "voices" (how many of this
+#                name at once), "pitch" [lowest, highest], "ladder",
+#                "long_short", and how every play varies besides its
+#                pitch: "vary_db" (+- dB of level; absent: spec.spread_db
+#                where the pitch varies) and "jitter" (a play starts up to
+#                that many s late; absent or 0: on time). "mix" may change
+#                the numbers of orbit_sound_spec(). The global volume is set
+#                to "master".
+#        folder  where the files are, ending in "/"
+#    sound.play(name, x, pitch, volume) -> true when a voice started (or,
+#                with a jitter, will start: the rules below are applied then)
+#        name    a row: a take drawn at random, never the same twice in a
+#                row (a ladder or a long/short row: its first file); or one
+#                file of a row without ".wav" ("gold_3"): exactly that take
+#        x       -1 left .. 0 middle .. 1 right (only mono files have a place)
+#        pitch, volume   multiply the row's level and its random pitch
+#    sound.loop(name)            the name sounds until stop(name); once
+#    sound.loop_level(name, volume, pitch)   a loop that sounds: its volume
+#                                (times the row's level) and pitch now
+#    sound.stop(name)            every voice of the name, loops too, and its
+#                                plays still waiting for their jitter
+#    sound.duck(level, seconds, spare)   every effect but the name `spare`
+#                                (may be null) at `level` for `seconds`; the
+#                                lowest duck wins; back over spec.release
+#    sound.limit(n)              effect voices at once (spec.voices)
+#    sound.prepare(names)        load these files a few per picture
+#    sound.update(dt), sound.mute(on)
+#    sound.has(name) -> true when the name can sound
+#    sound.row(name) -> its row (a file's: the row it belongs to) or null
+#    sound.voices_now() -> voices sounding
+#    sound.names() -> the names of the table's rows
+#    sound.asked     name -> calls of play() and loop()
+#    sound.started   name -> voices really started
+#    sound.dropped   sounds the rules left out (stacking, voices, priority)
+#    sound.missing   name -> true: asked, but no file (logged once each)
+#    sound.loaded    sources made so far
+#
+#  The rules, in this order (the numbers are orbit_sound_spec()):
+#    1. the same name again within stack_window s plays at
+#       1 / (1 + stack_step * n), n the plays before it in that window; not at
+#       all when n reaches stack_most
+#    2. not more voices of one name than its row says: the new one is dropped
+#    3. all voices busy: the busy one with the lowest priority (the oldest of
+#       them) makes room if it is lower than the new one; else the new one is
+#       dropped, unless its priority is spec.always or more. Loops are never
+#       taken
+#  A row also gets +- vary_db of volume on every play (absent: spread_db when
+#  its pitch varies), and a row with a jitter starts up to that late.
+#  One source is one voice (the engine has no clone): a file is loaded again
+#  for each voice that needs it at the same time, and kept.
+#  A sound that has ended still counts as playing in the engine, so a voice
+#  is stopped before it is played again; when it ends is counted here.
+#  Without love.audio (the stand-in engine of the headless tests) nothing
+#  sounds and nothing is loaded; `asked` still counts.
+# ============================================================================
+fn orbit_sound_spec() {
+    return {"voices": 32,               # effect voices at once
+            "stack_window": 0.04,       # s: "the same sound again" ...
+            "stack_step": 0.6,          # ... plays at 1 / (1 + 0.6 n) ...
+            "stack_most": 3,            # ... and not at all from the 4th on
+            "always": 5,                # this priority and higher always plays
+            "spread_db": 1.5,           # +- dB of volume where the pitch varies (a row's vary_db wins)
+            "side": 0.7853982,          # radians: x = 1 is 45 degrees right, one speaker only
+            "load_per_picture": 4,      # prepare(): files loaded per picture
+            "release": 0.15,            # s: a duck comes back over this time
+            "seed": [41, 7]};           # the random stream of takes, pitch and volume
+}
+
+fn OrbitSound(table, folder) {
+    let spec = orbit_sound_spec();
+    if (table != null && table.mix != null) {
+        let k = next_key(table.mix, null);
+        while (k != null) {
+            spec[k] = table.mix[k];
+            k = next_key(table.mix, k);
+        }
+    }
+    let audio = love.audio;
+    let sound = {"muted": false, "asked": {}, "started": {}, "missing": {}, "dropped": 0, "loaded": 0};
+    let rng = OrbitRandom(spec.seed);
+    let s = {"now": 0.0, "limit": spec.voices, "duck": 1.0, "spares": 0};
+    let entries = {};                   # row name -> entry
+    let by_file = {};                   # file name without .wav -> [entry, take]
+    let active = [];                    # the voices that sound
+    let ducks = [];                     # [level, until, spare entry or null]
+    let queue = [];                     # prepare(): [entry, take] still to load
+    let waiting = [];                   # jitter: [at, name, x, pitch, volume]
+
+    let rows = {};
+    if (table != null && table.sounds != null) { rows = table.sounds; }
+    let names = orbit_keys(rows);
+    for (let i = 0; i < len(names); i++) {
+        let row = rows[names[i]];
+        let e = {"name": names[i], "row": row, "files": [], "pool": [], "dur": [], "bad": [],
+                 "last": -1, "recent": [], "busy": 0, "looping": null,
+                 "vary": 0.0, "late": 0.0, "first": 0};
+        if (row.vary_db != null) { e.vary = row.vary_db * 1.0; }
+        elif (row.pitch[0] != row.pitch[1]) { e.vary = spec.spread_db * 1.0; }
+        if (row.jitter != null) { e.late = row.jitter * 1.0; }
+        for (let k = 0; k < spec.stack_most; k++) { append(e.recent, -100.0); }
+        for (let k = 0; k < len(row.files); k++) {
+            append(e.files, folder + row.files[k]);
+            append(e.pool, []);
+            append(e.dur, -1.0);
+            append(e.bad, false);
+            let stem = row.files[k];
+            if (string_ends_with(stem, ".wav")) { stem = string_substr(stem, 0, len(stem) - 4); }
+            if (rows[stem] == null) { by_file[stem] = [e, k]; }
+        }
+        entries[names[i]] = e;
+    }
+    if (audio != null && table != null && table.master != null) { audio.setGlobalVolume(table.master * 1.0); }
+
+    let count = fn(m, name) {
+        let n = m[name];
+        if (n == null) { n = 0; }
+        m[name] = n + 1;
+    };
+
+    # [entry, take]: take -1 means "draw one"; null when the name is unknown
+    let found = [null, -1];
+    let resolve = fn(name) {
+        let e = entries[name];
+        if (e != null) {
+            found[0] = e;
+            found[1] = -1;
+            return found;
+        }
+        let f = by_file[name];
+        if (f == null) { return null; }
+        found[0] = f[0];
+        found[1] = f[1];
+        return found;
+    };
+
+    let miss = fn(name, why) {
+        if (sound.missing[name] == true) { return; }
+        sound.missing[name] = true;
+        print("sound: " + name + " " + why + " (silent)\n");
+    };
+
+    let load = fn(e, take) {
+        if (e.bad[take]) { return null; }
+        let path = e.files[take];
+        if (io_filetype(path) != "file") {
+            e.bad[take] = true;
+            miss(e.name, "has no file " + path);
+            return null;
+        }
+        let src = audio.newSource(path, "static");
+        if (e.dur[take] < 0.0) { e.dur[take] = audio.getDuration(src) * 1.0; }
+        let v = {"src": src, "e": e, "take": take, "busy": false, "ends": 0.0, "prio": 0,
+                 "base": 0.0, "loop": false, "born": 0.0, "at": -1};
+        append(e.pool[take], v);
+        sound.loaded = sound.loaded + 1;
+        return v;
+    };
+
+    # a source of this take that is free, loaded when there is none
+    let voice = fn(e, take) {
+        let pool = e.pool[take];
+        for (let i = 0; i < len(pool); i++) {
+            if (!pool[i].busy) { return pool[i]; }
+        }
+        return load(e, take);
+    };
+
+    let duck_of = fn(v) {
+        if (s.spares > 0) {
+            for (let i = 0; i < len(ducks); i++) {
+                if (ducks[i][2] == v.e) { return 1.0; }
+            }
+        }
+        return s.duck;
+    };
+
+    let take_on = fn(v) {
+        v.busy = true;
+        v.at = len(active);
+        append(active, v);
+        v.e.busy = v.e.busy + 1;
+    };
+
+    # a voice leaves the list of those that sound (the last one fills its place)
+    let take_off = fn(v, stop) {
+        if (!v.busy) { return; }
+        if (stop) { audio.stop(v.src); }
+        let last = active[len(active) - 1];
+        active[v.at] = last;
+        last.at = v.at;
+        delete(active, len(active) - 1);
+        v.busy = false;
+        v.loop = false;
+        v.at = -1;
+        v.e.busy = v.e.busy - 1;
+        if (v.e.looping == v) { v.e.looping = null; }
+    };
+
+    # the busy voice that may make room for priority `prio`, or null
+    let lowest = fn(prio) {
+        let best = null;
+        for (let i = 0; i < len(active); i++) {
+            let v = active[i];
+            if (!v.loop && v.prio < prio && (best == null || v.prio < best.prio ||
+                                             (v.prio == best.prio && v.born < best.born))) {
+                best = v;
+            }
+        }
+        return best;
+    };
+
+    # how many plays of e lie within the stacking window
+    let stacked = fn(e) {
+        let n = 0;
+        for (let i = 0; i < len(e.recent); i++) {
+            if (s.now - e.recent[i] < spec.stack_window) { n = n + 1; }
+        }
+        return n;
+    };
+
+    let draw_take = fn(e) {
+        let n = len(e.files);
+        if (n <= 1 || e.row.ladder == true || e.row.long_short == true) { return 0; }
+        let t = rng.below(n - 1);
+        if (e.last >= 0 && t >= e.last) { t = t + 1; }
+        return t;
+    };
+
+    let place = fn(src, x) {
+        let a = orbit_clamp(x * 1.0, -1.0, 1.0) * spec.side;
+        audio.setPosition(src, math_sin(a), 0.0, -math_cos(a));
+    };
+
+    let start = fn(v, x, pitch, base, looping) {
+        let src = v.src;
+        audio.stop(src);
+        audio.setLooping(src, looping);
+        audio.setPitch(src, pitch);
+        v.base = base;
+        v.loop = looping;
+        v.prio = v.e.row.priority;
+        v.born = s.now;
+        v.ends = s.now + v.e.dur[v.take] / pitch;
+        take_on(v);
+        audio.setVolume(src, base * duck_of(v));
+        place(src, x);
+        audio.play(src);
+        count(sound.started, v.e.name);
+    };
+
+    # a play by the rules, now: e and take from resolve()
+    let fire = fn(e, take, x, pitch, volume) {
+        let n = stacked(e);
+        if (n >= spec.stack_most || e.busy >= e.row.voices) {
+            sound.dropped = sound.dropped + 1;
+            return false;
+        }
+        if (len(active) >= s.limit) {
+            let low = lowest(e.row.priority);
+            if (low != null) { take_off(low, true); }
+            elif (e.row.priority < spec.always) {
+                sound.dropped = sound.dropped + 1;
+                return false;
+            }
+        }
+        if (take < 0) { take = draw_take(e); }
+        let v = voice(e, take);
+        if (v == null) { return false; }
+        e.last = take;
+        e.recent[e.first] = s.now;
+        e.first = (e.first + 1) % len(e.recent);
+        let p = e.row.pitch[0] + (e.row.pitch[1] - e.row.pitch[0]) * rng.unit();
+        let gain = e.row.level * volume / (1.0 + spec.stack_step * n);
+        if (e.vary > 0.0) { gain = gain * math_pow(10.0, (rng.unit() * 2.0 - 1.0) * e.vary / 20.0); }
+        start(v, x, p * pitch, gain, false);
+        return true;
+    };
+
+    sound.play = fn(name, x=0, pitch=1, volume=1) {
+        count(sound.asked, name);
+        if (sound.muted || audio == null) { return false; }
+        let f = resolve(name);
+        if (f == null) {
+            miss(name, "is not in the sound table");
+            return false;
+        }
+        let e = f[0];
+        if (len(e.files) == 0) {
+            miss(name, "has no file yet");
+            return false;
+        }
+        if (e.late > 0.0) {
+            append(waiting, [s.now + e.late * rng.unit(), name, x, pitch, volume]);
+            return true;
+        }
+        return fire(e, f[1], x, pitch, volume);
+    };
+
+    # the plays whose jitter has run out
+    let due = fn() {
+        let i = len(waiting) - 1;
+        while (i >= 0) {
+            let w = waiting[i];
+            if (w[0] <= s.now) {
+                delete(waiting, i);
+                let f = resolve(w[1]);
+                if (f != null) { fire(f[0], f[1], w[2], w[3], w[4]); }
+            }
+            i = i - 1;
+        }
+    };
+
+    sound.loop = fn(name) {
+        count(sound.asked, name);
+        if (sound.muted || audio == null) { return false; }
+        let f = resolve(name);
+        if (f == null) {
+            miss(name, "is not in the sound table");
+            return false;
+        }
+        let e = f[0];
+        if (e.looping != null) { return true; }
+        if (len(e.files) == 0) {
+            miss(name, "has no file yet");
+            return false;
+        }
+        let take = f[1];
+        if (take < 0) { take = 0; }
+        let v = voice(e, take);
+        if (v == null) { return false; }
+        e.looping = v;
+        start(v, 0, 1.0, e.row.level * 1.0, true);
+        return true;
+    };
+
+    sound.loop_level = fn(name, volume, pitch) {
+        let f = resolve(name);
+        if (f == null || f[0].looping == null) { return; }
+        let v = f[0].looping;
+        v.base = f[0].row.level * volume;
+        audio.setVolume(v.src, v.base * duck_of(v));
+        audio.setPitch(v.src, pitch * 1.0);
+    };
+
+    sound.stop = fn(name) {
+        if (audio == null) { return; }
+        let f = resolve(name);
+        if (f == null) { return; }
+        let e = f[0];
+        for (let k = 0; k < len(e.pool); k++) {
+            let pool = e.pool[k];
+            for (let i = 0; i < len(pool); i++) { take_off(pool[i], true); }
+        }
+        let i = len(waiting) - 1;
+        while (i >= 0) {
+            let g = resolve(waiting[i][1]);
+            if (g != null && g[0] == e) { delete(waiting, i); }
+            i = i - 1;
+        }
+    };
+
+    sound.duck = fn(level, seconds, spare=null) {
+        let e = null;
+        if (spare != null) {
+            let f = resolve(spare);
+            if (f != null) { e = f[0]; }
+        }
+        append(ducks, [level * 1.0, s.now + seconds, e]);
+        if (e != null) { s.spares = s.spares + 1; }
+        if (level < s.duck) {
+            s.duck = level * 1.0;
+            for (let i = 0; i < len(active); i++) {
+                audio.setVolume(active[i].src, active[i].base * duck_of(active[i]));
+            }
+        }
+    };
+
+    sound.limit = fn(n) { s.limit = n; };
+
+    sound.prepare = fn(list) {
+        for (let i = 0; i < len(list); i++) {
+            let e = entries[list[i]];
+            if (e != null) {
+                for (let k = 0; k < len(e.files); k++) { append(queue, [e, k]); }
+            }
+        }
+    };
+
+    sound.update = fn(dt) {
+        s.now = s.now + dt;
+        if (audio == null) { return; }
+        # voices that have ended
+        let i = len(active) - 1;
+        while (i >= 0) {
+            let v = active[i];
+            if (!v.loop && v.ends <= s.now) { take_off(v, false); }
+            i = i - 1;
+        }
+        if (len(waiting) > 0 && !sound.muted) { due(); }
+        # ducks: the lowest of those that hold; back slowly when they end
+        let target = 1.0;
+        let k = len(ducks) - 1;
+        while (k >= 0) {
+            if (ducks[k][1] <= s.now) {
+                if (ducks[k][2] != null) { s.spares = s.spares - 1; }
+                ducks[k] = ducks[len(ducks) - 1];
+                delete(ducks, len(ducks) - 1);
+            } elif (ducks[k][0] < target) {
+                target = ducks[k][0];
+            }
+            k = k - 1;
+        }
+        let was = s.duck;
+        if (target < s.duck) { s.duck = target; }
+        elif (s.duck < target) { s.duck = orbit_approach(s.duck, target, dt / spec.release); }
+        if (s.duck != was) {
+            for (let j = 0; j < len(active); j++) {
+                audio.setVolume(active[j].src, active[j].base * duck_of(active[j]));
+            }
+        }
+        # prepare(): a few files per picture
+        if (sound.muted) { return; }
+        let n = 0;
+        while (n < spec.load_per_picture && len(queue) > 0) {
+            let q = queue[len(queue) - 1];
+            delete(queue, len(queue) - 1);
+            if (len(q[0].pool[q[1]]) == 0) {
+                load(q[0], q[1]);
+                n = n + 1;
+            }
+        }
+    };
+
+    sound.mute = fn(on) {
+        sound.muted = on;
+        if (on) { reset(waiting); }
+        if (on && audio != null) {
+            while (len(active) > 0) { take_off(active[len(active) - 1], true); }
+        }
+    };
+
+    sound.has = fn(name) {
+        let f = resolve(name);
+        return f != null && len(f[0].files) > 0;
+    };
+
+    sound.row = fn(name) {
+        let f = resolve(name);
+        if (f == null) { return null; }
+        return f[0].row;
+    };
+
+    sound.voices_now = fn() { return len(active); };
+    sound.names = fn() { return names; };
+    return sound;
+}

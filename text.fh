@@ -1,0 +1,350 @@
+# ============================================================================
+#  OrbitText -- text from the fonts in the atlas, as one batch.
+#
+#  Only this draws text. Printable ASCII only (32 to 126); every other letter
+#  is drawn as "?". The fonts are sheets of the atlas: frames
+#  "<font>/c<code>" ("font_small/c65" is A) and the numbers of the font in
+#  atlas.data.sheets[<font>] (cell_w, cell_h, baseline, line_h). FH cannot give the number of a letter, so the font's own
+#  `glyphs` text is the table.
+#
+#    let text = OrbitText(atlas);
+#    text.draw(string, x, y, font, color, align, width)
+#                  font: "font_small" (default) or "font_big"; color:
+#                  [r, g, b, a] 0 to 255 (default white); align: "left"
+#                  (default), "center", "right" inside `width` pixels; "\n"
+#                  starts a new line. x, y: top-left, whole pixels.
+#    text.width(string, font) -> pixels of its longest line
+#    text.height(string, font) -> pixels
+#    text.wrap(string, font, width) -> the string with "\n" put in so that no
+#                  line is wider than `width`
+#    text.plain(string) -> the string with every letter outside printable
+#                  ASCII turned into the nearest plain one, or "?" (a player's
+#                  name)
+#    text.flush()  draw what draw() collected since the last flush: one engine
+#                  call per picture layer, not per string
+#
+#  How it is done:
+#  - Every sheet of the atlas that has `glyphs` is a font. Glyph number i of
+#    that text is the frame "c" + (32 + i); the cell for "\n" at its end is not used.
+#  - Every letter is one cell wide (cell_w): width() is letters times cell_w,
+#    height() is (lines - 1) * line_h + cell_h. line_h is the sheet's own.
+#  - A letter outside ASCII is several bytes in a string; it is drawn, counted
+#    and wrapped as ONE "?". plain() knows the letters of orbit_text_folds().
+#  - draw() puts the letters into a batch at once, in the string's colour;
+#    flush() draws at 0, 0 through the transform, the shader and the blend
+#    mode that are set, so text can go into the HUD canvas or into the scene
+#    at world pixels. Flush before the canvas or the transform changes, and
+#    before anything that must lie on top of the text. When a batch is full
+#    (orbit_text_spec().batch letters) another one is made; nothing is lost.
+#  - align "center" with width 0 centres the lines on x, "right" ends them
+#    at x. x and y are rounded down to whole pixels.
+#  - wrap() breaks at spaces (the space goes away) and cuts a word that is
+#    longer than a line. `width` below one letter counts as one letter.
+# ============================================================================
+
+fn orbit_text_spec() {
+    return {"batch": 2048,          # letters per batch
+            "first": 32,            # the code of the first glyph of a font
+            "unknown": "?",         # drawn for every letter the font lacks
+            # how far a line moves into the free width: halves of it
+            "aligns": {"left": 0, "center": 1, "right": 2}};
+}
+
+# The plain letter for letters outside ASCII: [first code point, the plain
+# letters for the code points from there on]. "?" means none.
+fn orbit_text_folds() {
+    return [[160, " "],
+            [192, "AAAAAAACEEEEIIIIDNOOOOOxOUUUUY?s"],
+            [224, "aaaaaaaceeeeiiiidnooooo?ouuuuy?y"],
+            [256, "AaAaAaCcCcCcCcDd"],
+            [272, "DdEeEeEeEeEeGgGg"],
+            [288, "GgGgHhHhIiIiIiIi"],
+            [304, "IiIiJjKkkLlLlLlL"],
+            [320, "lLlNnNnNnnNnOoOo"],
+            [336, "OoOoRrRrRrSsSsSs"],
+            [352, "SsTtTtTtUuUuUuUu"],
+            [368, "UuUuWwYyYZzZzZzs"],
+            [536, "SsTt"],
+            [8208, "------"],
+            [8216, "''''\"\"\"\""]];
+}
+
+# The letter with this code point (below 65536) as the bytes a string holds.
+# The source stays ASCII: the JSON reader makes the bytes.
+fn orbit_text_letter(code) {
+    let hex = string_format("%x", code);
+    while (len(hex) < 4) { hex = "0" + hex; }
+    return json_parse("\"\\u" + hex + "\"");
+}
+
+fn OrbitText(atlas) {
+    let text = {};
+    let spec = orbit_text_spec();
+    let aligns = spec.aligns;
+    let batch_size = spec.batch;
+    let batch_add = love.graphics.batch.add;
+    let batch_color = love.graphics.batch.setColor;
+    let substr = string_substr;
+
+    # What one byte of a string is, by font: cells[byte] is the number of its
+    # quad, or one of these. A byte that is not in the table is the first
+    # byte of a letter outside ASCII, or a control letter: the unknown glyph.
+    let SPACE = -1;         # a cell of nothing
+    let NEWLINE = -2;
+    let TAIL = -3;          # a later byte of a letter outside ASCII: nothing
+    let tails = {};         # those 64 bytes
+    for (let code = 128; code < 192; code++) { tails[substr(orbit_text_letter(code), 1, 1)] = true; }
+
+    let make_font = fn(name, sheet) {
+        let glyphs = sheet.glyphs;
+        let font = {"cell_w": sheet.cell_w, "cell_h": sheet.cell_h, "line_h": sheet.line_h,
+                    "cells": {}, "quads": [], "unknown": SPACE};
+        let cells = font.cells;
+        for (let i = 0; i < len(glyphs); i++) {
+            let ch = substr(glyphs, i, 1);
+            let frame = name + "/c" + (spec.first + i);
+            if (ch != "\n" && atlas.has(frame)) {
+                cells[ch] = len(font.quads);
+                append(font.quads, atlas.frame(frame).q);
+            }
+        }
+        if (cells[spec.unknown] != null) { font.unknown = cells[spec.unknown]; }
+        cells[" "] = SPACE;
+        cells["\n"] = NEWLINE;
+        let k = next_key(tails, null);
+        while (k != null) {
+            cells[k] = TAIL;
+            k = next_key(tails, k);
+        }
+        return font;
+    };
+
+    let fonts = {};
+    let sheets = atlas.data.sheets;
+    if (type(sheets) != "map") { sheets = {}; }
+    let sheet_name = next_key(sheets, null);
+    while (sheet_name != null) {
+        if (type(sheets[sheet_name].glyphs) == "string") {
+            fonts[sheet_name] = make_font(sheet_name, sheets[sheet_name]);
+        }
+        sheet_name = next_key(sheets, sheet_name);
+    }
+
+    let font_of = fn(name) {
+        let font = fonts[name];
+        if (font == null) { assert(false, "text: no font called " + name); }
+        return font;
+    };
+
+    # the batches that are being filled; batches[at] is the one in use
+    let batches = [love.graphics.newSpriteBatch(atlas.image, batch_size)];
+    let used = [0];
+    let at = 0;
+    # one string, byte by byte, and the letters of each of its lines
+    let run = [];
+    let line_letters = [];
+
+    let next_batch = fn() {
+        at = at + 1;
+        if (at == len(batches)) {
+            append(batches, love.graphics.newSpriteBatch(atlas.image, batch_size));
+            append(used, 0);
+        }
+        return batches[at];
+    };
+
+    text.draw = fn(string, x, y, font="font_small", color=null, align="left", width=0) {
+        let n = len(string);
+        if (n == 0) { return; }
+        let f = font_of(font);
+        let halves = aligns[align];
+        if (halves == null) { assert(false, "text: no align called " + align); }
+        let cells = f.cells;
+        let unknown = f.unknown;
+
+        # what each byte is, and how many letters each line has
+        let lines = 0;
+        let letters = 0;
+        for (let i = 0; i < n; i++) {
+            let c = cells[substr(string, i, 1)];
+            if (c == null) { c = unknown; }
+            run[i] = c;
+            if (c == NEWLINE) {
+                line_letters[lines] = letters;
+                lines = lines + 1;
+                letters = 0;
+            } elif (c != TAIL) {
+                letters = letters + 1;
+            }
+        }
+        line_letters[lines] = letters;
+
+        let batch = batches[at];
+        let count = used[at];
+        let r = 1.0;
+        let g = 1.0;
+        let b = 1.0;
+        let a = 1.0;
+        if (color != null) {
+            r = color[0] / 255.0;
+            g = color[1] / 255.0;
+            b = color[2] / 255.0;
+            if (len(color) > 3) { a = color[3] / 255.0; }
+        }
+        batch_color(batch, r, g, b, a);
+
+        let quads = f.quads;
+        let cw = f.cell_w;
+        let left = orbit_floor(x);
+        let room = orbit_floor(width);
+        let cy = orbit_floor(y);
+        let cx = left + (((room - line_letters[0] * cw) * halves) >> 1);
+        let line = 0;
+        for (let i = 0; i < n; i++) {
+            let c = run[i];
+            if (c >= 0) {
+                if (count >= batch_size) {
+                    used[at] = count;
+                    batch = next_batch();
+                    count = 0;
+                    batch_color(batch, r, g, b, a);
+                }
+                batch_add(batch, quads[c], cx, cy);
+                count = count + 1;
+                cx = cx + cw;
+            } elif (c == SPACE) {
+                cx = cx + cw;
+            } elif (c == NEWLINE) {
+                line = line + 1;
+                cy = cy + f.line_h;
+                cx = left + (((room - line_letters[line] * cw) * halves) >> 1);
+            }
+        }
+        used[at] = count;
+    };
+
+    text.width = fn(string, font="font_small") {
+        let f = font_of(font);
+        let cells = f.cells;
+        let longest = 0;
+        let letters = 0;
+        for (let i = 0; i < len(string); i++) {
+            let c = cells[substr(string, i, 1)];
+            if (c == NEWLINE) {
+                if (letters > longest) { longest = letters; }
+                letters = 0;
+            } elif (c != TAIL) {
+                letters = letters + 1;
+            }
+        }
+        if (letters > longest) { longest = letters; }
+        return longest * f.cell_w;
+    };
+
+    text.height = fn(string, font="font_small") {
+        let f = font_of(font);
+        let lines = 1;
+        for (let i = 0; i < len(string); i++) {
+            if (substr(string, i, 1) == "\n") { lines = lines + 1; }
+        }
+        return (lines - 1) * f.line_h + f.cell_h;
+    };
+
+    text.wrap = fn(string, font, width) {
+        let f = font_of(font);
+        let most = tointeger(width / f.cell_w);     # letters per line
+        if (most < 1) { most = 1; }
+        let n = len(string);
+        let out = "";
+        let start = 0;          # the byte where the line begins
+        let letters = 0;        # letters of the line so far
+        let space = -1;         # the byte of its last space
+        let before = 0;         # letters of the line before that space
+        for (let i = 0; i < n; i++) {
+            let ch = substr(string, i, 1);
+            if (ch == "\n") {
+                # a line break of the text itself: kept, and a new line begins
+                out = out + substr(string, start, i + 1 - start);
+                start = i + 1;
+                letters = 0;
+                space = -1;
+            } elif (tails[ch] == null) {
+                if (ch == " ") {
+                    space = i;
+                    before = letters;
+                }
+                letters = letters + 1;
+                if (letters > most) {
+                    if (ch == " ") {
+                        # the space itself is one too many: the line ends here
+                        out = out + substr(string, start, i - start) + "\n";
+                        start = i + 1;
+                        letters = 0;
+                    } elif (space >= 0) {
+                        out = out + substr(string, start, space - start) + "\n";
+                        start = space + 1;
+                        letters = letters - before - 1;
+                    } else {
+                        # one word longer than a line: cut before this letter
+                        out = out + substr(string, start, i - start) + "\n";
+                        start = i;
+                        letters = 1;
+                    }
+                    space = -1;
+                }
+            }
+        }
+        return out + substr(string, start, n - start);
+    };
+
+    # the letters outside ASCII that have a plain one; made at the first need
+    let folds = null;
+
+    let make_folds = fn() {
+        let rows = orbit_text_folds();
+        folds = {};
+        for (let i = 0; i < len(rows); i++) {
+            let plain = rows[i][1];
+            for (let j = 0; j < len(plain); j++) {
+                folds[orbit_text_letter(rows[i][0] + j)] = substr(plain, j, 1);
+            }
+        }
+    };
+
+    text.plain = fn(string) {
+        if (string_match(string, "[^ -~]") == null) { return string; }     # nothing to do
+        if (folds == null) { make_folds(); }
+        let ascii = font_of("font_small").cells;
+        let n = len(string);
+        let out = "";
+        let i = 0;
+        while (i < n) {
+            let ch = substr(string, i, 1);
+            let c = ascii[ch];
+            let size = 1;
+            if (c == null || c == NEWLINE || c == TAIL) {
+                # a letter outside ASCII with its later bytes, or a stray byte
+                while (i + size < n && tails[substr(string, i + size, 1)] != null) { size = size + 1; }
+                ch = folds[substr(string, i, size)];
+                if (ch == null) { ch = spec.unknown; }
+            }
+            out = out + ch;
+            i = i + size;
+        }
+        return out;
+    };
+
+    text.flush = fn() {
+        let draw = love.graphics.draw;
+        for (let i = 0; i <= at; i++) {
+            if (used[i] > 0) {
+                batch_color(batches[i], null);      # the engine draws a batch times its last colour
+                draw(batches[i], 0, 0);
+                love.graphics.batch.clear(batches[i]);
+                used[i] = 0;
+            }
+        }
+        at = 0;
+    };
+    return text;
+}

@@ -1,0 +1,267 @@
+# OrbitFollowCamera (follow_camera.fh) in plain fh (it
+# calls no engine function; love.fh only lets Orbit's sprites.fh load):
+# follow, bounds, look ahead, kick, freeze, trauma channels, the same motion
+# at 60 and 120 pictures per second, and that it is an OrbitCamera
+# (worldToScreen, screenToWorld, centerOn, follow).
+include "love.fh"
+include "../../orbit_2d.fh"
+
+fn camera_test_near(a, b, what, tolerance=0.001) {
+    assert(math_abs(a - b) <= tolerance, what + ": " + a + ", not " + b);
+}
+
+fn camera_test_follow() {
+    let cam = OrbitFollowCamera(480, 270, {"smooth": 0.12});
+    assert(cam.x == 0 && cam.y == 0 && cam.shake_x == 0.0, "before a target: at 0, 0, no shake");
+    cam.target(1000.0, 1000.0);
+    assert(cam.x == 760.0 && cam.y == 865.0, "the first target is taken at once");
+
+    # a jump of 100 px: 63% of the way after `smooth` seconds, in any steps
+    cam.target(1100.0, 1000.0);
+    for (let i = 0; i < 14; i++) { cam.update(0.12 / 14.0); }
+    let share = (cam.x - 760.0) / 100.0;
+    assert(share > 0.55 && share < 0.66, "63% of the way in 0.12 s, not " + share);
+    camera_test_near(cam.y, 865.0, "y does not move");
+    for (let i = 0; i < 600; i++) { cam.update(1.0 / 60.0); }
+    camera_test_near(cam.x, 860.0, "it arrives");
+
+    # snap: there at once
+    cam.target(0.0, 0.0);
+    cam.snap();
+    assert(cam.x == -240.0 && cam.y == -135.0, "snap jumps");
+
+    # update(0) and a target without update move nothing
+    cam.target(500.0, 500.0);
+    cam.update(0.0);
+    assert(cam.x == -240.0, "update(0) moves nothing");
+
+    # a target that moves evenly: 60 and 120 updates per second give the same path
+    let a = OrbitFollowCamera(480, 270);
+    let b = OrbitFollowCamera(480, 270);
+    a.target(0.0, 0.0);
+    b.target(0.0, 0.0);
+    for (let tick = 1; tick <= 60; tick++) {
+        a.target(tick * 3.0, tick * -1.5);
+        a.update(1.0 / 60.0);
+        b.target(tick * 3.0 - 1.5, tick * -1.5 + 0.75);
+        b.update(1.0 / 120.0);
+        b.target(tick * 3.0, tick * -1.5);
+        b.update(1.0 / 120.0);
+        camera_test_near(a.x, b.x, "60 and 120 per second, x at tick " + tick, 0.01);
+        camera_test_near(a.y, b.y, "60 and 120 per second, y at tick " + tick, 0.01);
+    }
+    # a target moving evenly is followed at a fixed lag: speed * smooth
+    for (let tick = 61; tick <= 300; tick++) {
+        a.target(tick * 3.0, 0.0);
+        a.update(1.0 / 60.0);
+    }
+    camera_test_near(300 * 3.0 - 240.0 - a.x, 180.0 * 0.12, "the lag of a target moving at 180 px/s", 0.05);
+}
+
+fn camera_test_look() {
+    let cam = OrbitFollowCamera(480, 270, {"look_smooth": 0.2});
+    cam.target(1000.0, 1000.0);
+    cam.look(40.0, -24.0);
+    assert(cam.x == 760.0, "look() alone moves nothing yet");
+    cam.update(0.2);
+    camera_test_near(cam.x - 760.0, 40.0 * (1.0 - math_exp(-1.0)), "63% of the look after look_smooth");
+    camera_test_near(cam.y - 865.0, -24.0 * (1.0 - math_exp(-1.0)), "and in y");
+    # the same in small steps
+    let small = OrbitFollowCamera(480, 270, {"look_smooth": 0.2});
+    small.target(1000.0, 1000.0);
+    small.look(40.0, -24.0);
+    for (let i = 0; i < 10; i++) { small.update(0.02); }
+    camera_test_near(small.x, cam.x, "the look in ten steps is the look in one", 0.0001);
+    for (let i = 0; i < 300; i++) { cam.update(1.0 / 60.0); }
+    camera_test_near(cam.x, 800.0, "the look arrives in x");
+    camera_test_near(cam.y, 841.0, "and in y");
+    cam.look(0.0, 0.0);
+    for (let i = 0; i < 300; i++) { cam.update(1.0 / 60.0); }
+    camera_test_near(cam.x, 760.0, "the look goes back");
+    # snap takes the look at once too
+    cam.look(-10.0, 0.0);
+    cam.snap();
+    assert(cam.x == 750.0, "snap jumps to the look");
+}
+
+fn camera_test_kick_freeze() {
+    let cam = OrbitFollowCamera(480, 270);
+    cam.target(1100.0, 1000.0);
+    assert(cam.x == 860.0, "start");
+    # a kick moves at once and comes back evenly in kick_back seconds
+    cam.kick(3.0, 0.0);
+    camera_test_near(cam.x, 863.0, "a kick moves at once");
+    cam.update(0.05);
+    camera_test_near(cam.x, 861.5, "half back after half of kick_back");
+    cam.update(0.06);
+    camera_test_near(cam.x, 860.0, "back after kick_back");
+    # kicks add up, never beyond kick_max, in the direction they point
+    cam.kick(20.0, 0.0);
+    camera_test_near(cam.x, 866.0, "kicks stop at kick_max");
+    cam.snap();
+    cam.kick(3.0, 4.0);
+    cam.kick(3.0, 4.0);
+    camera_test_near(cam.x, 863.6, "two kicks of 5 px: 6 px along their way, x");
+    camera_test_near(cam.y, 869.8, "and y");
+    cam.snap();
+    assert(cam.x == 860.0 && cam.y == 865.0, "snap takes the kick away");
+    let stiff = OrbitFollowCamera(480, 270, {"kick_back": 0.0, "kick_max": 2.0});
+    stiff.target(0.0, 0.0);
+    stiff.kick(0.0, 5.0);
+    camera_test_near(stiff.y, -133.0, "kick_max 2");
+    stiff.update(0.001);
+    camera_test_near(stiff.y, -135.0, "kick_back 0: back at the next update");
+
+    # freeze: the place holds, then goes on
+    cam.target(1200.0, 1000.0);
+    cam.freeze(0.05);
+    cam.freeze(0.01);              # a shorter one does not shorten it
+    cam.update(0.02);
+    cam.update(0.02);
+    camera_test_near(cam.x, 860.0, "frozen: the place holds");
+    cam.update(0.02);
+    assert(cam.x > 860.0, "after the freeze it moves again");
+}
+
+fn camera_test_shake() {
+    # random() always 1: the shake is exactly size in x and y
+    let fixed = OrbitFollowCamera(480, 270, {"shake_px": 6.0, "random": fn() { return 1.0; }});
+    fixed.target(0.0, 0.0);
+    fixed.trauma(0, 0.5);
+    fixed.update(0.0);
+    camera_test_near(fixed.shake_x, 1.5, "trauma 0.5 shakes by 0.5 * 0.5 * 6");
+    camera_test_near(fixed.shake_y, 1.5, "in y too");
+    assert(fixed.x == -240.0 && fixed.y == -135.0, "the shake is not in x, y");
+    # channels: the biggest counts, they do not add up
+    fixed.trauma(1, 0.3);
+    fixed.update(0.0);
+    camera_test_near(fixed.shake_x, 1.5, "a smaller second channel changes nothing");
+    fixed.trauma(2, 0.8);
+    fixed.update(0.0);
+    camera_test_near(fixed.shake_x, 0.64 * 6.0, "the biggest channel counts");
+    fixed.trauma(2, 0.8);
+    fixed.update(0.0);
+    camera_test_near(fixed.shake_x, 6.0, "one channel adds up to 1 at most");
+    fixed.trauma(3, 1.0);
+    fixed.trauma(-1, 1.0);
+    fixed.trauma(2, -5.0);
+    fixed.update(0.0);
+    camera_test_near(fixed.shake_x, 1.5, "no channel 3 or -1; a channel does not go below 0");
+    # trauma falls by shake_fall per second
+    fixed.update(0.25);
+    camera_test_near(fixed.shake_x, 0.1 * 0.1 * 6.0, "0.5 - 1.6 * 0.25 = 0.1 left");
+    fixed.update(0.1);
+    assert(fixed.shake_x == 0.0 && fixed.shake_y == 0.0, "gone");
+
+    # one channel only
+    let one = OrbitFollowCamera(480, 270, {"channels": 1, "random": fn() { return 1.0; }});
+    one.target(0.0, 0.0);
+    one.trauma(1, 1.0);
+    one.update(0.0);
+    assert(one.shake_x == 0.0, "channel 1 does not exist with one channel");
+
+    # with a random stream: inside the size, moving, the same at 60 and 120
+    let runs = [];
+    for (let parts = 1; parts <= 2; parts++) {
+        let rng = OrbitRandom([11]);
+        let cam = OrbitFollowCamera(480, 270, {"shake_px": 10.0, "random": rng.unit});
+        cam.target(0.0, 0.0);
+        cam.trauma(0, 0.6);
+        let out = [];
+        for (let tick = 0; tick < 30; tick++) {
+            for (let part = 0; part < parts; part++) { cam.update(1.0 / (60.0 * parts)); }
+            append(out, [cam.shake_x, cam.shake_y]);
+        }
+        append(runs, out);
+    }
+    let most = 0.0;
+    let changes = 0;
+    for (let i = 0; i < 30; i++) {
+        camera_test_near(runs[0][i][0], runs[1][i][0], "the shake at 60 and 120, x at " + i, 0.01);
+        camera_test_near(runs[0][i][1], runs[1][i][1], "the shake at 60 and 120, y at " + i, 0.01);
+        most = math_max(most, math_max(math_abs(runs[0][i][0]), math_abs(runs[0][i][1])));
+        if (i > 0 && runs[0][i][0] != runs[0][i - 1][0]) { changes = changes + 1; }
+    }
+    assert(most > 0.5 && most <= 3.6, "trauma 0.6 of 10 px shakes by up to 3.6 px: " + most);
+    assert(changes > 20, "the shake moves");
+
+    # without a random function: a fixed wobble, still inside the size
+    let wobble = OrbitFollowCamera(480, 270, {"shake_px": 10.0});
+    wobble.target(0.0, 0.0);
+    wobble.trauma(0, 1.0);
+    let biggest = 0.0;
+    for (let i = 0; i < 30; i++) {
+        wobble.update(1.0 / 60.0);
+        biggest = math_max(biggest, math_abs(wobble.shake_x));
+    }
+    assert(biggest > 0.5 && biggest <= 10.0, "the fixed wobble shakes: " + biggest);
+}
+
+fn camera_test_bounds() {
+    let edge = OrbitFollowCamera(480, 270);
+    edge.bounds(0, 0, 768, 432);
+    edge.target(5.0, 5.0);
+    assert(edge.x == 0.0 && edge.y == 0.0, "stops at the upper left");
+    edge.centerOn(760.0, 430.0);
+    assert(edge.x == 288.0 && edge.y == 162.0, "stops at the lower right");
+    edge.kick(6.0, 6.0);
+    assert(edge.x == 288.0 && edge.y == 162.0, "a kick does not show the outside");
+    edge.snap();
+    edge.bounds(0, 0, 300, 200);
+    assert(edge.x == -90.0 && edge.y == -35.0, "a map smaller than the picture is centred");
+    edge.bounds(-16, -16, 480, 1000);
+    assert(edge.x == -16.0, "exactly as wide as the picture: at its left edge");
+    edge.bounds(0, 0, 768, 432);
+    edge.resize(600, 270);
+    assert(edge.x == 168.0, "a wider picture stays inside too");
+
+    # bounds hold while gliding
+    let glide = OrbitFollowCamera(480, 270);
+    glide.bounds(0, 0, 2000, 1000);
+    glide.target(1000.0, 500.0);
+    for (let i = 0; i < 120; i++) {
+        glide.target(1000.0 - i * 20.0, 500.0 + i * 10.0);
+        glide.update(1.0 / 60.0);
+        assert(glide.x >= 0.0 && glide.x <= 1520.0 && glide.y >= 0.0 && glide.y <= 730.0,
+               "inside the bounds at " + glide.x + ", " + glide.y);
+    }
+    assert(glide.x == 0.0 && glide.y == 730.0, "it ends in the lower left corner");
+}
+
+fn camera_test_is_camera() {
+    let cam = OrbitFollowCamera(480, 270);
+    assert(cam.zoom == 1, "an OrbitCamera of zoom 1");
+    cam.target(1000.0, 500.0);
+    let p = cam.worldToScreen(cam.x, cam.y);
+    assert(p[0] == 0.0 && p[1] == 0.0, "worldToScreen of the top-left is 0, 0");
+    p = cam.worldToScreen(1000.0, 500.0);
+    assert(p[0] == 240.0 && p[1] == 135.0, "the target is in the middle");
+    p = cam.screenToWorld(240, 135);
+    assert(p[0] == 1000.0 && p[1] == 500.0, "screenToWorld of the middle is the target");
+    p = cam.screenToWorld(0, 270);
+    assert(p[0] == 760.0 && p[1] == 635.0, "screenToWorld of a corner");
+
+    # centerOn and follow of OrbitCamera, with this camera's size
+    let back = cam.centerOn(100.0, 50.0);
+    assert(back == cam && cam.x == -140.0 && cam.y == -85.0, "centerOn jumps and gives the camera");
+    cam.update(1.0);
+    assert(cam.x == -140.0, "centerOn moves the target too: no glide back");
+    cam.resize(600, 270);
+    assert(cam.x == -200.0, "resize keeps the middle");
+    cam.centerOn(100.0, 50.0);
+    assert(cam.x == -200.0, "centerOn uses the new width");
+    cam.follow({"x": 10.0, "y": 20.0, "width": 20.0, "height": 10.0});
+    assert(cam.x == 20.0 - 300.0 && cam.y == 25.0 - 135.0, "follow() of OrbitCamera centres on an actor");
+    cam.update(1.0);
+    assert(cam.x == -280.0, "and stays there");
+}
+
+fn main() {
+    camera_test_follow();
+    camera_test_look();
+    camera_test_kick_freeze();
+    camera_test_shake();
+    camera_test_bounds();
+    camera_test_is_camera();
+    print("OK\n");
+}

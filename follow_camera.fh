@@ -1,0 +1,275 @@
+# ============================================================================
+#  OrbitFollowCamera -- an OrbitCamera that follows a place smoothly, looks
+#  ahead, stays inside the map, kicks and shakes.
+#
+#  It extends OrbitCamera (sprites.fh): x, y are the top-left
+#  world place, with centerOn, worldToScreen, screenToWorld. Added:
+#
+#    let cam = OrbitFollowCamera(w, h, options)    w, h: the virtual picture
+#        options (all optional): {"smooth": 0.12 (seconds to close most of
+#        the gap), "look_smooth": 0.18, "kick_back": 0.10 (seconds for a kick
+#        to come back), "kick_max": 6.0 (px; kicks do not add up beyond it),
+#        "shake_px": 6.0 (px at trauma 1), "shake_fall": 1.6 (trauma lost per
+#        second), "shake_rate": 18.0 (new shake places per second, glided
+#        between), "channels": 3, "random": a function}
+#    cam.resize(w, h)            the picture changed width
+#    cam.target(x, y)            the place to keep in the middle (the player);
+#                                the first one is taken at once, like snap()
+#    cam.snap()                  jump there now (start of a level)
+#    cam.look(dx, dy)            move the middle by this many px (look-ahead
+#                                towards the aim, pull towards a goal);
+#                                approached smoothly
+#    cam.bounds(x, y, w, h)      never show anything outside this rectangle of
+#                                world px; a map smaller than the picture is
+#                                centred
+#    cam.kick(dx, dy)            jump by dx, dy px at once, glide back
+#    cam.trauma(channel, n)      add n (0 to 1) to a shake channel; the shake
+#                                is the square of the biggest channel
+#    cam.freeze(seconds)         hold the place for the drawn hit-stop
+#    cam.update(dt)              once per picture, real seconds
+#    cam.x, cam.y                top-left of the picture in world px, decimals,
+#                                without the shake
+#    cam.shake_x, cam.shake_y    the shake of this picture, virtual px
+#
+#  centerOn(x, y) of OrbitCamera is target(x, y) and snap() here.
+#  The motion does not depend on the number of pictures per second: the
+#  follow and the look use an exponential of dt; the target is taken as
+#  moving evenly between two updates, the look as set at the moment of the
+#  call; kick, trauma and freeze count real seconds.
+#
+#  The shake takes its random numbers from the function `random` in options
+#  (a function that gives 0..1), never from the language: the view has its own
+#  random stream. Without one it uses a fixed wobble.
+#  A game hands in its own numbers in `options`; this file knows no game.
+# ============================================================================
+fn orbit_follow_camera_spec() {
+    return {"smooth": 0.12, "look_smooth": 0.18, "kick_back": 0.10, "kick_max": 6.0,
+            "shake_px": 6.0, "shake_fall": 1.6, "shake_rate": 18.0, "channels": 3,
+            "random": null,
+            "wobble_x": 2.399963, "wobble_y": 3.883222};    # the fixed wobble: turns per step
+}
+
+# A place that glides after a goal: the gap shrinks to 37% in `seconds`.
+# even = true: the goal is a thing that moves (the player). It is taken as
+# moving evenly from where it was at the last step to where it is now, so 60
+# and 120 steps per second give the same path. even = false: the goal is a
+# wish that is set (the look-ahead); it counts from the step after it was set.
+fn orbit_follow_camera_glide(seconds, even) {
+    let g = {"x": 0.0, "y": 0.0, "goal_x": 0.0, "goal_y": 0.0, "from_x": 0.0, "from_y": 0.0};
+    g.jump = fn() {
+        g.x = g.goal_x;
+        g.y = g.goal_y;
+        g.from_x = g.goal_x;
+        g.from_y = g.goal_y;
+    };
+    # the place holds still for this share (0 to 1) of the time since the last
+    # step, while the goal moves on (the freeze)
+    g.hold = fn(share) {
+        g.from_x = g.from_x + (g.goal_x - g.from_x) * share;
+        g.from_y = g.from_y + (g.goal_y - g.from_y) * share;
+    };
+    g.step = fn(dt) {
+        if (seconds <= 0.0 || dt <= 0.0) {
+            if (seconds <= 0.0) { g.jump(); }
+            return;
+        }
+        if (!even) {
+            g.from_x = g.goal_x;
+            g.from_y = g.goal_y;
+        }
+        let keep = math_exp((0.0 - dt) / seconds);
+        let lag_x = (g.goal_x - g.from_x) / dt * seconds;
+        let lag_y = (g.goal_y - g.from_y) / dt * seconds;
+        g.x = g.goal_x - lag_x + (g.x - g.from_x + lag_x) * keep;
+        g.y = g.goal_y - lag_y + (g.y - g.from_y + lag_y) * keep;
+        g.from_x = g.goal_x;
+        g.from_y = g.goal_y;
+    };
+    return g;
+}
+
+fn OrbitFollowCamera(w, h, options=null) {
+    let cam = OrbitCamera(w, h, 1);
+    cam.shake_x = 0.0;
+    cam.shake_y = 0.0;
+
+    let spec = orbit_follow_camera_spec();
+    if (options != null) {
+        let names = ["smooth", "look_smooth", "kick_back", "kick_max", "shake_px", "shake_fall",
+                     "shake_rate", "channels", "random"];
+        for (let i = 0; i < len(names); i++) {
+            if (options[names[i]] != null) { spec[names[i]] = options[names[i]]; }
+        }
+    }
+
+    let s = {"w": w * 1.0, "h": h * 1.0,
+             "started": false,                      # a target was given
+             "bounded": false, "bx": 0.0, "by": 0.0, "bw": 0.0, "bh": 0.0,
+             "kick_x": 0.0, "kick_y": 0.0, "kick_speed": 0.0,
+             "frozen": 0.0,                         # seconds of freeze left
+             "phase": 0.0, "wobbles": 0,            # the shake: way between two places
+             "sx0": 0.0, "sy0": 0.0, "sx1": 0.0, "sy1": 0.0};
+    let middle = orbit_follow_camera_glide(spec.smooth * 1.0, true);
+    let ahead = orbit_follow_camera_glide(spec.look_smooth * 1.0, false);
+    let channels = [];
+    for (let i = 0; i < spec.channels; i++) { append(channels, 0.0); }
+
+    # one side of the picture inside the bounds; a short map is centred
+    let inside = fn(v, size, from, room) {
+        if (room <= size) { return from + (room - size) / 2.0; }
+        if (v < from) { return from; }
+        if (v > from + room - size) { return from + room - size; }
+        return v;
+    };
+
+    # cam.x, cam.y from the middle, the look, the kick and the bounds
+    let place = fn() {
+        let x = middle.x + ahead.x + s.kick_x - s.w / 2.0;
+        let y = middle.y + ahead.y + s.kick_y - s.h / 2.0;
+        if (s.bounded) {
+            x = inside(x, s.w, s.bx, s.bw);
+            y = inside(y, s.h, s.by, s.bh);
+        }
+        cam.x = x;
+        cam.y = y;
+    };
+
+    # -1 .. 1, for the next shake place
+    let wobble = fn(turn) {
+        if (spec.random != null) { return spec.random() * 2.0 - 1.0; }
+        return math_sin(s.wobbles * turn);
+    };
+
+    let next_shake = fn() {
+        s.wobbles = s.wobbles + 1;
+        s.sx0 = s.sx1;
+        s.sy0 = s.sy1;
+        s.sx1 = wobble(spec.wobble_x);
+        s.sy1 = wobble(spec.wobble_y);
+    };
+
+    let shake = fn(dt) {
+        let top = 0.0;
+        for (let i = 0; i < len(channels); i++) {
+            channels[i] = math_max(0.0, channels[i] - spec.shake_fall * dt);
+            if (channels[i] > top) { top = channels[i]; }
+        }
+        s.phase = s.phase + dt * spec.shake_rate;
+        while (s.phase >= 1.0) {
+            s.phase = s.phase - 1.0;
+            next_shake();
+        }
+        let t = s.phase * s.phase * (3.0 - 2.0 * s.phase);
+        let size = top * top * spec.shake_px;
+        cam.shake_x = size * (s.sx0 + (s.sx1 - s.sx0) * t);
+        cam.shake_y = size * (s.sy0 + (s.sy1 - s.sy0) * t);
+    };
+
+    next_shake();
+    next_shake();
+
+    # the kick comes back at an even speed
+    let unkick = fn(dt) {
+        let length = math_sqrt(s.kick_x * s.kick_x + s.kick_y * s.kick_y);
+        if (length <= 0.0) { return; }
+        let left = length - s.kick_speed * dt;
+        if (left <= 0.0 || s.kick_speed <= 0.0) {
+            s.kick_x = 0.0;
+            s.kick_y = 0.0;
+            return;
+        }
+        s.kick_x = s.kick_x * left / length;
+        s.kick_y = s.kick_y * left / length;
+    };
+
+    cam.resize = fn(nw, nh) {
+        s.w = nw * 1.0;
+        s.h = nh * 1.0;
+        place();
+    };
+
+    cam.snap = fn() {
+        middle.jump();
+        ahead.jump();
+        s.kick_x = 0.0;
+        s.kick_y = 0.0;
+        s.frozen = 0.0;
+        place();
+    };
+
+    cam.target = fn(x, y) {
+        middle.goal_x = x * 1.0;
+        middle.goal_y = y * 1.0;
+        if (!s.started) {
+            s.started = true;
+            cam.snap();
+        }
+    };
+
+    cam.look = fn(dx, dy) {
+        ahead.goal_x = dx * 1.0;
+        ahead.goal_y = dy * 1.0;
+    };
+
+    cam.bounds = fn(x, y, bw, bh) {
+        s.bounded = true;
+        s.bx = x * 1.0;
+        s.by = y * 1.0;
+        s.bw = bw * 1.0;
+        s.bh = bh * 1.0;
+        place();
+    };
+
+    cam.kick = fn(dx, dy) {
+        let x = s.kick_x + dx;
+        let y = s.kick_y + dy;
+        let length = math_sqrt(x * x + y * y);
+        if (length > spec.kick_max && length > 0.0) {
+            x = x * spec.kick_max / length;
+            y = y * spec.kick_max / length;
+            length = spec.kick_max;
+        }
+        s.kick_x = x * 1.0;
+        s.kick_y = y * 1.0;
+        s.kick_speed = 0.0;
+        if (spec.kick_back > 0.0) { s.kick_speed = length / spec.kick_back; }
+        place();
+    };
+
+    cam.trauma = fn(channel, n) {
+        if (channel < 0 || channel >= len(channels)) { return; }
+        channels[channel] = orbit_clamp(channels[channel] + n, 0.0, 1.0);
+    };
+
+    cam.freeze = fn(seconds) {
+        if (seconds > s.frozen) { s.frozen = seconds * 1.0; }
+    };
+
+    cam.update = fn(dt) {
+        shake(dt);
+        if (dt <= 0.0) { return; }
+        let moving = dt;
+        if (s.frozen > 0.0) {
+            moving = math_max(0.0, dt - s.frozen);
+            s.frozen = math_max(0.0, s.frozen - dt);
+            middle.hold(1.0 - moving / dt);
+            ahead.hold(1.0 - moving / dt);
+        }
+        if (moving <= 0.0) { return; }
+        middle.step(moving);
+        ahead.step(moving);
+        unkick(moving);
+        place();
+    };
+
+    # OrbitCamera's centerOn keeps the size it was made with; this one follows
+    # resize(), and it moves the target too, or update() would glide back.
+    cam.centerOn = fn(x, y) {
+        s.started = true;
+        middle.goal_x = x * 1.0;
+        middle.goal_y = y * 1.0;
+        cam.snap();
+        return cam;
+    };
+    return cam;
+}

@@ -1,0 +1,219 @@
+# OrbitStore (store.fh) in plain fh: write and read with
+# versions and steps, the ".old" file when the file is broken or missing, a
+# newer version left untouched, used(), has(), read_text / read_json /
+# write_text, and a folder that cannot be written.
+#
+# Files are written ONLY below store_test_dir(): the platform handed to the
+# store is a stand-in whose save_dir() gives that folder. The test makes the
+# folder when it is missing and removes only the files it names.
+include "love.fh"
+include "../../orbit_2d.fh"
+
+# .engine/ of the project folder (ignored by git); tests run from that folder
+fn store_test_dir() {
+    let here = os_getenv("PWD");
+    assert(here != null && string_starts_with(here, "/"), "kit_store: no PWD to find the project folder");
+    return here + "/.engine/kit_store_test/";
+}
+
+# a platform whose save_dir() is `dir`, whatever it is asked
+fn store_test_platform(dir) {
+    let p = OrbitPlatform("desktop");
+    p.save_dir = fn(game=null) { return dir; };
+    return p;
+}
+
+# make every missing folder of an absolute path that ends in "/"
+fn store_test_make(dir) {
+    let parts = string_split(dir, "/");
+    let path = "";
+    for (let i = 0; i < len(parts); i++) {
+        if (parts[i] != "") {
+            path = path + "/" + parts[i];
+            if (io_filetype(path) != "directory") { io_mkdir(path); }
+        }
+    }
+    assert(io_filetype(dir) == "directory", "cannot make the test folder " + dir);
+}
+
+fn store_test_forget(path) {
+    if (io_filetype(path) == "file") { io_remove(path); }
+}
+
+fn store_test_step_1(data) {
+    data.b = 2;
+    return data;
+}
+
+fn store_test_step_2(data) {
+    data.c = data.a + data.b;
+    return data;
+}
+
+fn store_test_step_bad(data) { assert(false, "this step fails on purpose"); }
+
+fn store_test_step_no_map(data) { return 7; }
+
+fn store_test_write_read(store, dir) {
+    # nothing there
+    assert(store.has("t.json") == false, "no file yet");
+    assert(store.read("t.json", 1) == null && store.error == "", "no file: null, and nothing went wrong");
+
+    # write, read back
+    let data = {"gold": 5, "list": [1, 2.5, "x", null, true], "inner": {"name": "a b"}};
+    assert(store.write("t.json", 1, data) == true && store.error == "", "write: " + store.error);
+    assert(store.has("t.json") == true, "the file is there");
+    assert(io_filetype(dir + "t.json.new") == null && io_filetype(dir + "t.json.old") == null,
+           "no .new is left, no .old yet");
+    let back = store.read("t.json", 1);
+    assert(back != null && store.error == "", "read back: " + store.error);
+    assert(orbit_same(back, data) == "", "the same data comes back: " + orbit_same(back, data));
+    let file = store.read_json(dir + "t.json");
+    assert(file.version == 1 && orbit_same(file.data, data) == "", "on disk: {version, data}");
+
+    # a second write keeps the first as .old; a third one replaces that .old
+    assert(store.write("t.json", 1, {"gold": 6}) == true, "second write: " + store.error);
+    assert(store.read("t.json", 1).gold == 6, "the new data");
+    assert(store.read_json(dir + "t.json.old").data.gold == 5, "the first file is the .old one");
+    assert(store.write("t.json", 1, {"gold": 7}) == true, "third write (an .old exists): " + store.error);
+    assert(store.read("t.json", 1).gold == 7 && store.error == "", "the newest data");
+    assert(store.read_json(dir + "t.json.old").data.gold == 6, "the second file is the .old one now");
+}
+
+fn store_test_old(store, dir) {
+    # a broken file: the .old one comes, and the game is told
+    let broken = ["garbage {{ not json", "", "[1, 2]", "{\"data\": {\"gold\": 1}}",
+                  "{\"version\": 0, \"data\": {\"gold\": 1}}", "{\"version\": 1, \"data\": 5}",
+                  "{\"version\": \"1\", \"data\": {}}"];
+    for (let i = 0; i < len(broken); i++) {
+        assert(store.write_text(dir + "t.json", broken[i]) == true, "write_text");
+        let back = store.read("t.json", 1);
+        assert(back != null && back.gold == 6, "broken file " + json_stringify(broken[i]) + ": the .old one is read");
+        assert(store.error == "old", "and the game is told: " + store.error);
+    }
+
+    # both broken: null, and why
+    store.write_text(dir + "t.json.old", "x");
+    assert(store.read("t.json", 1) == null && store.error != "" && store.error != "old", "both broken: null");
+
+    # the file missing, the .old there: the .old one
+    store.write_text(dir + "t.json.old", json_stringify({"version": 1, "data": {"gold": 3}}));
+    store_test_forget(dir + "t.json");
+    let back = store.read("t.json", 1);
+    assert(back != null && back.gold == 3 && store.error == "old", "no file, an .old one: the .old one");
+    assert(store.has("t.json") == false, "has() does not count the .old file");
+
+    # a decimal version is a version
+    store.write_text(dir + "t.json", "{\"version\": 1.0, \"data\": {\"gold\": 9}}");
+    back = store.read("t.json", 1);
+    assert(back != null && back.gold == 9 && store.error == "", "version 1.0 is version 1");
+}
+
+fn store_test_versions(store, dir) {
+    let steps = [store_test_step_1, store_test_step_2];
+    assert(store.write("v.json", 1, {"a": 1}) == true, "write v.json");
+    let back = store.read("v.json", 3, steps);
+    assert(back != null && back.a == 1 && back.b == 2 && back.c == 3 && store.error == "",
+           "version 1 goes through two steps");
+    back = store.read("v.json", 2, steps);
+    assert(back != null && back.b == 2 && back.c == null, "only the steps that are needed");
+    assert(store.read("v.json", 3, [store_test_step_1]) == null && string_find(store.error, "no step") >= 0,
+           "a missing step: null, " + store.error);
+    assert(store.read("v.json", 3, [store_test_step_1, store_test_step_bad]) == null &&
+           string_find(store.error, "failed") >= 0, "a failing step: null, " + store.error);
+    assert(store.read("v.json", 3, [store_test_step_no_map, store_test_step_2]) == null,
+           "a step that gives no map: null");
+    assert(store.read("v.json", 3) == null && store.error != "", "no steps at all: null");
+    back = store.read("v.json", 1);
+    assert(back.a == 1 && back.b == null && store.error == "", "reading with steps does not change the file");
+
+    # a file of version 2 needs only the second step
+    assert(store.write("v.json", 2, {"a": 4, "b": 5}) == true, "write version 2");
+    back = store.read("v.json", 3, steps);
+    assert(back.c == 9, "version 2 starts at the second step");
+
+    # an old file of an older version also goes through the steps
+    store.write_text(dir + "v.json", "broken");
+    back = store.read("v.json", 3, steps);
+    assert(back != null && back.c == 3 && store.error == "old", "the .old file of version 1, stepped");
+}
+
+fn store_test_newer(store, dir) {
+    assert(store.write("n.json", 5, {"a": 1}) == true, "write n.json");
+    let before = store.read_text(dir + "n.json");
+    assert(store.read("n.json", 3, [store_test_step_1, store_test_step_2]) == null, "a newer file: null");
+    assert(store.error == "newer", "and the game is told: " + store.error);
+    assert(store.read_text(dir + "n.json") == before && store.has("n.json"), "it is not touched");
+    assert(io_filetype(dir + "n.json.old") == null, "and not moved to .old");
+
+    # a newer file is not replaced by its older .old
+    assert(store.write("n.json", 5, {"a": 2}) == true, "n.json again");
+    store.write_text(dir + "n.json.old", json_stringify({"version": 1, "data": {"a": 0}}));
+    assert(store.read("n.json", 3, [store_test_step_1, store_test_step_2]) == null && store.error == "newer",
+           "the .old one is not used");
+    # a broken file with a newer .old: null and "newer"
+    store.write_text(dir + "n.json", "broken");
+    store.write_text(dir + "n.json.old", json_stringify({"version": 9, "data": {"a": 0}}));
+    assert(store.read("n.json", 3) == null && store.error == "newer", "a newer .old is not used either");
+}
+
+fn store_test_used(store, dir) {
+    assert(store.write("u.json", 1, {"a": 1}) == true, "write u.json");
+    store.used("u.json");
+    assert(store.error == "" && store.has("u.json") == false, "used: it is gone");
+    assert(store.read_json(dir + "u.json.old").data.a == 1, "used: it is the .old one now");
+    store.used("u.json");
+    assert(store.error == "" && store.read_json(dir + "u.json.old").data.a == 1, "used twice does no harm");
+    store.used("never.json");
+    assert(store.error == "", "used of no file does no harm");
+    # a new write after used: the .old one is the used file
+    assert(store.write("u.json", 1, {"a": 2}) == true && store.read("u.json", 1).a == 2, "written again");
+}
+
+fn store_test_plain(store, dir) {
+    let text = "{\"n\": [1, 2, 3]}";
+    assert(store.write_text(dir + "plain.json", text) == true && store.error == "", "write_text");
+    assert(store.read_text(dir + "plain.json") == text, "read_text gives the text as it is");
+    assert(len(store.read_json(dir + "plain.json").n) == 3 && store.error == "", "read_json");
+    assert(store.write_text(dir + "plain.json", "x") == true && store.read_text(dir + "plain.json") == "x",
+           "write_text replaces the file");
+    assert(io_filetype(dir + "plain.json.old") == null, "write_text keeps no .old");
+    assert(store.read_text(dir + "nothing.txt") == null && store.error != "", "no file: null and why");
+    assert(store.read_json(dir + "nothing.txt") == null && store.error != "", "read_json of no file");
+    assert(store.read_json(dir + "plain.json") == null && store.error != "", "read_json of no JSON");
+    assert(store.write_text(dir + "empty.txt", "") == true && store.read_text(dir + "empty.txt") == "",
+           "an empty file");
+}
+
+fn store_test_nowhere(dir) {
+    # a folder that does not exist (inside the test folder): false, the game goes on
+    let missing = dir + "no_such_folder/";
+    assert(io_filetype(missing) == null, "the missing folder is missing");
+    let nowhere = OrbitStore(store_test_platform(missing));
+    assert(nowhere.write("t.json", 1, {"a": 1}) == false && nowhere.error != "", "no folder: false");
+    assert(nowhere.read("t.json", 1) == null && nowhere.has("t.json") == false, "no folder: null");
+    nowhere.used("t.json");
+    assert(nowhere.write_text(missing + "x.txt", "x") == false && nowhere.error != "", "write_text: false");
+    assert(io_filetype(missing) == null, "nothing was made");
+}
+
+fn main() {
+    let dir = store_test_dir();
+    store_test_make(dir);
+    let names = ["t.json", "v.json", "n.json", "u.json", "never.json", "plain.json", "empty.txt"];
+    for (let i = 0; i < len(names); i++) {
+        store_test_forget(dir + names[i]);
+        store_test_forget(dir + names[i] + ".old");
+        store_test_forget(dir + names[i] + ".new");
+    }
+    let store = OrbitStore(store_test_platform(dir));
+    assert(store.error == "", "a new store has no error");
+    store_test_write_read(store, dir);
+    store_test_old(store, dir);
+    store_test_versions(store, dir);
+    store_test_newer(store, dir);
+    store_test_used(store, dir);
+    store_test_plain(store, dir);
+    store_test_nowhere(dir);
+    print("OK\n");
+}

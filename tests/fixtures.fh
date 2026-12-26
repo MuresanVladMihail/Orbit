@@ -1,0 +1,54 @@
+# The stand-in reads dimensions from the atlas and only needs the audio
+# paths to exist. Build all fixtures locally, without an image or a codec.
+fn fixture_file(name, data="") {
+    let f = io_open(".engine/fixtures/" + name, "w");
+    assert(f != null, "cannot create " + name);
+    io_write(f, data);
+    io_close(f);
+}
+
+fn fixture_cell(x, y, w, h) {
+    return {"x": x, "y": y, "w": w, "h": h, "ox": 0, "oy": 0};
+}
+
+fn fixture_font(a, name, top, w, h) {
+    let sheet = {"glyphs": "", "cell_w": w, "cell_h": h, "line_h": h + 2, "baseline": h - 1};
+    for (let i = 0; i < 95; i++) {
+        sheet.glyphs = sheet.glyphs + string_char(32 + i - 48);  # FH counts from ASCII digit zero.
+        a.frames[name + "/c" + (32 + i)] = fixture_cell((i % 16) * w, top + tointeger(i / 16) * h, w, h);
+    }
+    a.sheets[name] = sheet;
+}
+
+fn main() {
+    if (io_filetype(".engine/fixtures") == null) { io_mkdir(".engine/fixtures"); }
+    let a = {"image": "atlas.png", "w": 256, "h": 256, "sheets": {}, "frames": {}, "anims": {}};
+    fixture_font(a, "font_small", 0, 6, 9);
+    fixture_font(a, "font_big", 64, 9, 14);
+    a.frames.tile = fixture_cell(0, 160, 16, 16);
+    a.frames.sample = fixture_cell(16, 160, 24, 24);
+    a.frames.sample.ox = 12;
+    a.frames.sample.oy = 19;
+    a.frames.sample.hand = [5, 6];
+    a.anims.alternate = {"frames": ["tile", "sample"], "fps": 3, "loop": true};
+    a.anims.once = {"frames": ["sample", "tile", "sample"], "fps": 5, "loop": false};
+    fixture_file("atlas.json", json_stringify(a));
+    fixture_file("empty.json", "{}");
+
+    let tracks = ["first", "second", "third"];
+    for (let i = 0; i < len(tracks); i++) {
+        fixture_file(tracks[i] + "_calm.ogg");
+        fixture_file(tracks[i] + "_light.ogg");
+        fixture_file(tracks[i] + "_fight.ogg");
+    }
+    fixture_file("signal.ogg");
+    fixture_file("title.ogg");
+    fixture_file("tone.wav");
+    let rows = {"note": 3, "explosion": 2, "gold": 5, "short": 2, "soft": 2,
+                "medium": 2, "even": 2, "still": 2, "late": 2};
+    let name = next_key(rows, null);
+    while (name != null) {
+        for (let i = 1; i <= rows[name]; i++) { fixture_file(name + "_" + i + ".wav"); }
+        name = next_key(rows, name);
+    }
+}

@@ -1,0 +1,256 @@
+# OrbitHash: near() finds exactly the things inside the radius, in a fixed
+# order and without garbage; push() separates things that overlap.
+include "../../orbit_logic.fh"
+
+# 200 things by chance on a ground of 640 x 480 px: half spread out, half in
+# three crowds, a few outside the ground
+fn things_by_chance(rng, count) {
+    let list = [];
+    for (let i = 0; i < count; i++) {
+        let x = rng.below(64000) / 100.0;
+        let y = rng.below(48000) / 100.0;
+        if (i % 2 == 1) {
+            let crowd = i % 3;
+            x = 100.0 + crowd * 200.0 + rng.below(6000) / 100.0;
+            y = 90.0 + crowd * 130.0 + rng.below(6000) / 100.0;
+        }
+        if (i % 50 == 7) { x = 0.0 - rng.below(40); }
+        if (i % 50 == 9) { y = 480.0 + rng.below(40); }
+        if (i % 50 == 11) { x = 640.0 + rng.below(90); y = 0.0 - rng.below(90); }
+        append(list, {"n": i, "x": x, "y": y, "px": 0.0, "py": 0.0});
+    }
+    return list;
+}
+
+# the cell a thing counts for (things outside: the cell at the edge)
+fn cell_of_thing(t) {
+    let cx = orbit_clamp(orbit_floor(t.x / 32.0), 0, 19);
+    let cy = orbit_clamp(orbit_floor(t.y / 32.0), 0, 14);
+    return cy * 20 + cx;
+}
+
+# compares near() with a loop over every thing; gives the number found
+fn check_near(hash, list, count, x, y, r, out) {
+    let n = hash.near(x, y, r, out);
+    let want = 0;
+    for (let i = 0; i < count; i++) {
+        let t = list[i];
+        let dx = t.x - x;
+        let dy = t.y - y;
+        if (dx * dx + dy * dy <= r * r) {
+            want = want + 1;
+            let found = false;
+            for (let k = 0; k < n; k++) {
+                if (out[k] == t) { found = true; }
+            }
+            assert(found, "near(" + x + ", " + y + ", " + r + ") misses thing " + t.n);
+        }
+    }
+    assert(n == want, "near(" + x + ", " + y + ", " + r + ") gives " + n + " things, the loop finds " + want);
+    # the order: by cell, then by the place in the list; so nothing twice
+    for (let k = 1; k < n; k++) {
+        let a = cell_of_thing(out[k - 1]) * 1000 + out[k - 1].n;
+        let b = cell_of_thing(out[k]) * 1000 + out[k].n;
+        assert(a < b, "near() gives cell by cell, then in list order: " + out[k - 1].n + " before " + out[k].n);
+    }
+    return n;
+}
+
+fn test_near() {
+    let rng = OrbitRandom(2026);
+    let list = things_by_chance(rng, 200);
+    let hash = OrbitHash(640, 480, 32);
+    let out = [];
+    assert(hash.near(100.0, 100.0, 50.0, out) == 0 && hash.count == 0, "an empty hash finds nothing");
+    hash.rebuild(list);
+    assert(hash.count == 200, "all things are taken");
+    let found = 0;
+    let radii = [24.0, 0.0, 5.0, 11.0, 33.3, 64.0, 200.0, 1000.0];
+    for (let q = 0; q < 400; q++) {
+        let x = rng.below(70000) / 100.0 - 30.0;
+        let y = rng.below(54000) / 100.0 - 30.0;
+        if (q % 5 == 0) {
+            # at a thing, so that small circles find something
+            x = list[q % 200].x;
+            y = list[q % 200].y;
+        }
+        found = found + check_near(hash, list, 200, x, y, radii[q % 8], out);
+    }
+    assert(found > 5000, "the questions found things: " + found);
+    # exactly on the edge of the circle counts as inside
+    let two = [{"x": 100.0, "y": 100.0}, {"x": 124.0, "y": 100.0}, {"x": 124.5, "y": 100.0}];
+    let small = OrbitHash(640, 480, 32);
+    small.rebuild(two);
+    assert(small.near(100.0, 100.0, 24.0, out) == 2 && out[0] == two[0] && out[1] == two[1], "within r: the edge counts");
+    # `out` is the caller's: it grows when it must and is never shortened
+    let big = [];
+    assert(hash.near(320.0, 240.0, 1000.0, big) == 200 && len(big) == 200, "out grows");
+    for (let i = 0; i < 200; i++) { assert(big[i] != null, "every place of out is a thing"); }
+    assert(hash.near(-500.0, -500.0, 10.0, big) == 0 && len(big) == 200, "out is not shortened");
+    # only the first `count` things
+    hash.rebuild(list, 50);
+    assert(hash.count == 50, "count is kept");
+    for (let q = 0; q < 60; q++) {
+        check_near(hash, list, 50, rng.below(64000) / 100.0, rng.below(48000) / 100.0, radii[q % 8], out);
+    }
+    # things move, the hash is built again
+    for (let i = 0; i < 200; i++) {
+        list[i].x = list[i].x * 0.5 + 17.0;
+        list[i].y = 470.0 - list[i].y * 0.5;
+    }
+    hash.rebuild(list, 200);
+    for (let q = 0; q < 100; q++) {
+        check_near(hash, list, 200, rng.below(64000) / 100.0, rng.below(48000) / 100.0, radii[q % 8], out);
+    }
+    # the same things give the same answer in a second hash
+    let again = OrbitHash(640, 480, 32);
+    again.rebuild(list, 200);
+    let out2 = [];
+    for (let q = 0; q < 50; q++) {
+        let x = rng.below(64000) / 100.0;
+        let y = rng.below(48000) / 100.0;
+        let n = hash.near(x, y, 60.0, out);
+        assert(again.near(x, y, 60.0, out2) == n, "two hashes, the same number");
+        for (let k = 0; k < n; k++) { assert(out[k] == out2[k], "two hashes, the same order"); }
+    }
+    # other cells, a ground that is not a whole number of cells
+    let odd = OrbitHash(650, 470, 48);
+    odd.rebuild(list);
+    for (let q = 0; q < 50; q++) {
+        let x = rng.below(64000) / 100.0;
+        let y = rng.below(48000) / 100.0;
+        let n = odd.near(x, y, 40.0, out);
+        let want = 0;
+        for (let i = 0; i < 200; i++) {
+            if ((list[i].x - x) * (list[i].x - x) + (list[i].y - y) * (list[i].y - y) <= 1600.0) { want = want + 1; }
+        }
+        assert(n == want, "cells of 48 px: " + n + ", the loop finds " + want);
+    }
+}
+
+fn test_no_garbage() {
+    let rng = OrbitRandom(3);
+    let list = things_by_chance(rng, 200);
+    let hash = OrbitHash(640, 480, 32);
+    let out = [];
+    for (let i = 0; i < 200; i++) { append(out, null); }
+    # once, so that every array inside has its size
+    hash.rebuild(list, 200);
+    hash.near(320.0, 240.0, 1000.0, out);
+    hash.push(0, 11.0);
+    gc();
+    gc_pause(true);
+    let before = gc_info();
+    for (let round = 0; round < 20; round++) {
+        hash.rebuild(list, 200);
+        for (let i = 0; i < 200; i++) {
+            hash.near(list[i].x, list[i].y, 24.0, out);
+            hash.push(i, 11.0);
+        }
+    }
+    let after = gc_info();
+    gc_pause(false);
+    assert(after == before, "rebuild, near and push make no garbage: " + (after - before) + " bytes");
+}
+
+fn test_push() {
+    let hash = OrbitHash(640, 480, 32);
+    # alone: no push
+    let one = [{"x": 50.0, "y": 50.0, "px": 9.0, "py": 9.0}];
+    hash.rebuild(one);
+    assert(hash.push(0, 11.0) == 0 && one[0].px == 0.0 && one[0].py == 0.0, "nobody near: no push");
+    assert(hash.push(5, 11.0) == 0 && hash.push(-1, 11.0) == 0, "a number outside the list does nothing");
+    # two on one line: each is pushed away from the other, weighted (reach - d) / reach
+    let a = {"x": 100.0, "y": 100.0, "px": 0.0, "py": 0.0};
+    let b = {"x": 104.0, "y": 100.0, "px": 0.0, "py": 0.0};
+    let pair = [a, b];
+    hash.rebuild(pair);
+    assert(hash.push(0, 8.0) == 1 && hash.push(1, 8.0) == 1, "one neighbour each");
+    assert(a.px == -0.5 && a.py == 0.0 && b.px == 0.5 && b.py == 0.0, "half the reach apart: half a push: " + a.px + ", " + b.px);
+    # across two cells, and up and down
+    a.x = 95.0; a.y = 90.0;
+    b.x = 98.0; b.y = 94.0;
+    hash.rebuild(pair);
+    hash.push(0, 10.0);
+    hash.push(1, 10.0);
+    assert(math_abs(a.px + 0.3) < 0.000001 && math_abs(a.py + 0.4) < 0.000001, "5 px apart, reach 10: " + a.px + ", " + a.py);
+    assert(math_abs(b.px - 0.3) < 0.000001 && math_abs(b.py - 0.4) < 0.000001, "and the other way: " + b.px + ", " + b.py);
+    # at the reach or beyond it: nothing
+    a.x = 100.0; a.y = 100.0;
+    b.x = 111.0; b.y = 100.0;
+    hash.rebuild(pair);
+    assert(hash.push(0, 11.0) == 0 && a.px == 0.0, "at the reach there is no push");
+    # exactly the same place: apart along x, the first of the list to the left
+    b.x = 100.0;
+    hash.rebuild(pair);
+    assert(hash.push(0, 11.0) == 1 && hash.push(1, 11.0) == 1, "the same place counts");
+    assert(a.px == -1.0 && a.py == 0.0 && b.px == 1.0 && b.py == 0.0, "the same place: apart along x: " + a.px + ", " + b.px);
+    # two overlapping things walk apart: every tick further, never beyond the
+    # reach (the push fades to nothing there)
+    a.x = 200.0; a.y = 150.0;
+    b.x = 201.0; b.y = 150.5;
+    let gap = 0.0;
+    for (let ticks = 0; ticks < 120; ticks++) {
+        hash.rebuild(pair);
+        hash.push(0, 11.0);
+        hash.push(1, 11.0);
+        a.x = a.x + a.px * 0.7;
+        a.y = a.y + a.py * 0.7;
+        b.x = b.x + b.px * 0.7;
+        b.y = b.y + b.py * 0.7;
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let now = math_sqrt(dx * dx + dy * dy);
+        assert(now >= gap && now <= 11.000001, "every tick further apart, never beyond the reach: " + now);
+        if (ticks == 10) { assert(now > 8.0, "after 10 ticks most of the way: " + now); }
+        gap = now;
+    }
+    assert(gap > 10.99, "two overlapping things come apart: " + gap);
+    assert(a.x < 200.0 && b.x > 201.0 && a.y < 150.0 && b.y > 150.5, "each away from the other");
+    # the same place, many ticks: they come apart too
+    a.x = 300.0; a.y = 300.0;
+    b.x = 300.0; b.y = 300.0;
+    for (let i = 0; i < 200; i++) {
+        hash.rebuild(pair);
+        hash.push(0, 11.0);
+        hash.push(1, 11.0);
+        a.x = a.x + a.px * 0.7;
+        b.x = b.x + b.px * 0.7;
+    }
+    assert(b.x - a.x >= 10.9 && a.y == 300.0, "from the same place apart along x: " + (b.x - a.x));
+    # a crowd on one side: the push is never longer than 1
+    let crowd = [{"x": 400.0, "y": 200.0, "px": 0.0, "py": 0.0}];
+    for (let i = 0; i < 5; i++) { append(crowd, {"x": 401.0, "y": 199.0 + i * 0.5, "px": 0.0, "py": 0.0}); }
+    hash.rebuild(crowd);
+    assert(hash.push(0, 11.0) == 5, "five neighbours");
+    let long = math_sqrt(crowd[0].px * crowd[0].px + crowd[0].py * crowd[0].py);
+    assert(math_abs(long - 1.0) < 0.000001 && crowd[0].px < -0.9, "the push is not longer than 1: " + long);
+    # at most the first 8 neighbours
+    for (let i = 0; i < 12; i++) { append(crowd, {"x": 399.0 + (i % 3), "y": 201.0 + i * 0.25, "px": 0.0, "py": 0.0}); }
+    hash.rebuild(crowd);
+    assert(len(crowd) == 18 && hash.push(0, 11.0) == 8, "at most 8 neighbours are used");
+    # the same crowd in a second hash: the same push, to the last digit
+    let px = crowd[0].px;
+    let py = crowd[0].py;
+    let again = OrbitHash(640, 480, 32);
+    again.rebuild(crowd);
+    again.push(0, 11.0);
+    assert(crowd[0].px == px && crowd[0].py == py, "the same push every time");
+    # the hash answers for the moment of the rebuild: a thing that moved
+    # afterwards is still found where it was, until the next rebuild
+    let out = [];
+    crowd[0].x = 20.0;
+    assert(again.near(400.0, 200.0, 0.5, out) == 1 && out[0] == crowd[0], "found where it was at the rebuild");
+    again.rebuild(crowd);
+    assert(again.near(400.0, 200.0, 0.5, out) == 0 && again.near(20.0, 200.0, 0.5, out) == 1, "and after a rebuild where it is");
+    # a list that became shorter: the things that left are forgotten
+    again.rebuild(crowd, 3);
+    assert(again.near(400.0, 200.0, 1000.0, out) == 3 && again.count == 3, "a shorter list");
+}
+
+fn main() {
+    test_near();
+    test_no_garbage();
+    test_push();
+    print("OK\n");
+}

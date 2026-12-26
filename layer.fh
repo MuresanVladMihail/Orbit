@@ -1,0 +1,181 @@
+# ============================================================================
+#  OrbitLayer -- many sprites of one atlas in one batch, in depth order without
+#  sorting: one list per pixel row of the picture.
+#
+#  Standing things are ordered by the row of their feet. The
+#  layer keeps one chain per row (two arrays of whole numbers), so adding is
+#  constant work and draw() walks the rows from top to bottom.
+#
+#    let layer = OrbitLayer(atlas, size, height)
+#                        size: most sprites per picture (extra ones are left
+#                        out and counted in layer.dropped); height: rows
+#    layer.begin(top)    start a picture. `top` is the y (in the coordinates
+#                        that add() gets) of row 0.
+#    layer.add(frame, x, y, row, flip, sx, sy, r, g, b, a, flash)
+#                        frame: a map from atlas.frame(); x, y: where its
+#                        anchor (ox, oy) goes, whole pixels; row: the sort
+#                        key, a y in the same coordinates (rows above the
+#                        picture count as the first row, rows below as the
+#                        last); flip: mirror left-right around the anchor;
+#                        sx, sy: scale around the anchor; r, g, b, a: 0 to 1;
+#                        flash: 0 to 1, how far the sprite turns white (keeps
+#                        its alpha). Things in one row keep the order of add().
+#    layer.draw()        fill the batch in row order and draw it. The tint
+#                        and the flash travel in the vertex colour: no second
+#                        draw, one small shader (red above 1 means white).
+#    layer.count, layer.dropped     of the last picture
+#
+#  Aim: 1,000 sprites in 0.2 ms. No new map per sprite.
+#  add() with only (frame, x, y, row) must work: flip false, scale 1, white.
+#
+#  How it is done:
+#  - The anchor is the left edge of the frame's pixel column ox and the top
+#    edge of its row oy. A flipped frame therefore covers x - (w - ox) to
+#    x + ox: a frame with its anchor in the middle stays in its box.
+#  - The flash rides in the red of the vertex colour in steps of 2:
+#    red = r + 2 * n, n = flash in 255 steps. The layer's shader takes n out
+#    again (orbit_layer_shader). So r, g, b must stay inside 0 to 1 here, and
+#    the layer cannot be drawn with another shader. draw() ends with the
+#    default shader.
+#  - layer.count is set by draw(), layer.dropped while adding; begin() sets
+#    both to 0. draw() draws at 0, 0 through the transform that is set, and
+#    empties the layer: a second draw() without add() draws nothing.
+#  - The engine draws a batch times the LAST colour given to it, not times
+#    love.graphics.setColor: draw() gives it white before it draws.
+# ============================================================================
+
+# c: the batch's colour times the vertex colour. The quarter keeps a red of
+# exactly 2 * n on the right side of floor() when the graphics chip is a
+# hair off.
+fn orbit_layer_shader() {
+    return "vec4 effect(vec4 c, Image tex, vec2 uv, vec2 screen_coords) {\n" +
+           "  vec4 p = Texel(tex, uv);\n" +
+           "  float n = floor(c.r * 0.5 + 0.25);\n" +
+           "  c.r = c.r - 2.0 * n;\n" +
+           "  return vec4(mix(p.rgb * c.rgb, vec3(1.0), n / 255.0), p.a * c.a);\n" +
+           "}\n";
+}
+
+fn OrbitLayer(atlas, size, height) {
+    let layer = {"count": 0, "dropped": 0};
+    assert(size > 0 && height > 0, "layer: size and height must be above 0");
+    let batch = love.graphics.newSpriteBatch(atlas.image, size);
+    let shader = love.graphics.newShader(orbit_layer_shader());
+    let batch_add = love.graphics.batch.add;
+    let batch_color = love.graphics.batch.setColor;
+
+    # one chain per row: tails[row] is the sprite added last (-1: none), and
+    # after[i] is the sprite after sprite i; the last one points to the first
+    let tails = [];
+    for (let i = 0; i < height; i++) { append(tails, -1); }
+    let after = [];
+    # what add() was given, by sprite
+    let frames = [];
+    let xs = [];
+    let ys = [];
+    let sxs = [];
+    let sys = [];
+    let reds = [];
+    let greens = [];
+    let blues = [];
+    let alphas = [];
+    for (let i = 0; i < size; i++) {
+        append(after, 0);
+        append(frames, null);
+        append(xs, 0);
+        append(ys, 0);
+        append(sxs, 1);
+        append(sys, 1);
+        append(reds, 1);
+        append(greens, 1);
+        append(blues, 1);
+        append(alphas, 1);
+    }
+    let n = 0;              # sprites of this picture
+    let top = 0;
+    let last = height - 1;
+
+    layer.begin = fn(top_y) {
+        if (n > 0) {
+            # the picture before was never drawn: forget its chains
+            for (let k = 0; k < height; k++) { tails[k] = -1; }
+        }
+        n = 0;
+        top = top_y;
+        layer.count = 0;
+        layer.dropped = 0;
+    };
+
+    layer.add = fn(frame, x, y, row, flip=false, sx=1, sy=1, r=1, g=1, b=1, a=1, flash=0) {
+        let i = n;
+        if (i >= size) {
+            layer.dropped = layer.dropped + 1;
+            return;
+        }
+        n = i + 1;
+        let k = tointeger(row - top);
+        if (k < 0) { k = 0; } elif (k > last) { k = last; }
+        let t = tails[k];
+        if (t < 0) {
+            after[i] = i;
+        } else {
+            after[i] = after[t];
+            after[t] = i;
+        }
+        tails[k] = i;
+        frames[i] = frame;
+        xs[i] = x;
+        ys[i] = y;
+        if (flip) { sx = 0 - sx; }
+        sxs[i] = sx;
+        sys[i] = sy;
+        if (flash > 0) {
+            if (flash > 1) { flash = 1; }
+            r = r + 2 * tointeger(flash * 255 + 0.5);
+        }
+        reds[i] = r;
+        greens[i] = g;
+        blues[i] = b;
+        alphas[i] = a;
+    };
+
+    layer.draw = fn() {
+        layer.count = n;
+        love.graphics.batch.clear(batch);
+        if (n == 0) { return; }
+        # the colour the batch has now; it is told only when it changes
+        let now_r = -1;
+        let now_g = -1;
+        let now_b = -1;
+        let now_a = -1;
+        for (let k = 0; k < height; k++) {
+            let t = tails[k];
+            if (t >= 0) {
+                tails[k] = -1;
+                let i = t;
+                repeat {
+                    i = after[i];
+                    let r = reds[i];
+                    let g = greens[i];
+                    let b = blues[i];
+                    let a = alphas[i];
+                    if (r != now_r || g != now_g || b != now_b || a != now_a) {
+                        batch_color(batch, r, g, b, a);
+                        now_r = r;
+                        now_g = g;
+                        now_b = b;
+                        now_a = a;
+                    }
+                    let f = frames[i];
+                    batch_add(batch, f.q, xs[i], ys[i], 0, sxs[i], sys[i], f.ox, f.oy);
+                } until (i != t);      # FH: goes round WHILE this is true
+            }
+        }
+        n = 0;
+        batch_color(batch, null);
+        love.graphics.setShader(shader);
+        love.graphics.draw(batch, 0, 0);
+        love.graphics.setShader(null);
+    };
+    return layer;
+}

@@ -1,0 +1,482 @@
+# A stand-in for CLove. Drawing calls count submissions without a window.
+#
+#    HEADLESS.window   [w, h] of the "window"
+#    HEADLESS.keys     key name -> true while held (love.keyboard.isDown)
+#    HEADLESS.mouse    [x, y], HEADLESS.buttons: "l" -> true
+#    HEADLESS.draws    love.graphics.draw and rectangles so far
+#    HEADLESS.sprites  love.graphics.batch.add so far
+#    HEADLESS.quit     love.event.quit() was called
+#    HEADLESS.pads     the pads plugged in:
+#                      headless_pad_plug(type, motor) -> a pad record
+#                      {"id", "type", "labels", "gamepad", "motor", "axes" [6],
+#                      "buttons" {name -> true}, "rumbles" [[low, high, s]]};
+#                      headless_pad_unplug(pad). Ids count from 1 and are
+#                      never used again, as SDL's. A test that puts its own
+#                      functions into love.joystick (getCount, isConnected ...)
+#                      still works: getJoysticks then asks those
+#
+#  Tween math uses doubles here. Check rendering separately with tools/shot.sh.
+let HEADLESS = {"window": [960, 540], "keys": {}, "mouse": [0, 0], "buttons": {}, "draws": 0,
+                "sprites": 0, "quit": false, "os": "OS X", "canvas": null, "pads": [], "pad_next": 1,
+                "curves": null};
+
+# ---- the pads --------------------------------------------------------
+# what SDL says is printed on the four face positions of each kind of pad
+fn headless_pad_labels(type) {
+    let ps = {"a": "cross", "b": "circle", "x": "square", "y": "triangle"};
+    let nintendo = {"a": "b", "b": "a", "x": "y", "y": "x"};
+    let plain = {"a": "a", "b": "b", "x": "x", "y": "y"};
+    let by = {"ps3": ps, "ps4": ps, "ps5": ps, "switchpro": nintendo, "joyconpair": nintendo};
+    if (by[type] != null) { return by[type]; }
+    return plain;
+}
+
+fn headless_pad_plug(type, motor=true) {
+    let pad = {"id": HEADLESS.pad_next, "type": type, "labels": headless_pad_labels(type), "gamepad": true,
+               "motor": motor, "axes": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], "buttons": {}, "rumbles": [],
+               "name": "headless " + type};
+    HEADLESS.pad_next = HEADLESS.pad_next + 1;
+    append(HEADLESS.pads, pad);
+    return pad;
+}
+
+fn headless_pad_unplug(pad) {
+    for (let i = 0; i < len(HEADLESS.pads); i++) {
+        if (HEADLESS.pads[i] == pad) {
+            delete(HEADLESS.pads, i);
+            return;
+        }
+    }
+}
+
+fn headless_pad(id) {
+    for (let i = 0; i < len(HEADLESS.pads); i++) {
+        if (HEADLESS.pads[i].id == id) { return HEADLESS.pads[i]; }
+    }
+    return null;
+}
+
+fn headless_joysticks() {
+    let out = [];
+    if (len(HEADLESS.pads) > 0) {
+        for (let i = 0; i < len(HEADLESS.pads); i++) { append(out, HEADLESS.pads[i].id); }
+        return out;
+    }
+    # a test with its own getCount and isConnected (one pad called 1)
+    if (love.joystick.getCount() <= 0) { return out; }
+    for (let id = 1; id <= 4; id++) {
+        if (love.joystick.isConnected(id)) { append(out, id); }
+    }
+    return out;
+}
+
+fn headless_none(a=null, b=null, c=null, d=null, e=null, f=null, g=null, h=null, i=null,
+                 j=null, k=null, l=null) {
+    return null;
+}
+
+fn headless_draw(a=null, b=null, c=null, d=null, e=null, f=null, g=null, h=null, i=null,
+                 j=null, k=null, l=null) {
+    HEADLESS.draws = HEADLESS.draws + 1;
+    return null;
+}
+
+# an image of the game: its size comes from the JSON beside it when there is
+# one with "w" and "h" (the atlas), else 2048 x 2048
+fn headless_image(path) {
+    let size = [2048, 2048];
+    if (type(path) == "string" && string_ends_with(path, ".png")) {
+        let json = string_substr(path, 0, len(path) - 4) + ".json";
+        if (io_filetype(json) == "file") {
+            let f = io_open(json, "r");
+            let data = json_parse(io_read(f));
+            io_close(f);
+            if (type(data) == "map" && data.w != null && data.h != null) { size = [data.w, data.h]; }
+        }
+    }
+    return {"what": "image", "path": path, "w": size[0], "h": size[1]};
+}
+
+fn headless_batch(image, size=1000) {
+    return {"what": "batch", "image": image, "size": size, "n": 0};
+}
+
+fn headless_batch_add(batch, q=null, x=0, y=0, r=0, sx=1, sy=1, ox=0, oy=0, kx=0, ky=0) {
+    batch.n = batch.n + 1;
+    HEADLESS.sprites = HEADLESS.sprites + 1;
+    return batch.n;
+}
+
+fn headless_batch_clear(batch) { batch.n = 0; }
+
+# ---- love.tween: CLove's src/tween/tween.c, line by line ----
+fn headless_tween_easings() {
+    return ["linear", "inQuad", "outQuad", "inOutQuad", "inCubic", "outCubic", "inOutCubic", "inQuart",
+            "outQuart", "inOutQuart", "inQuint", "outQuint", "inOutQuint", "inSine", "outSine", "inOutSine",
+            "inExpo", "outExpo", "inOutExpo", "inCirc", "outCirc", "inOutCirc", "inBack", "outBack", "inOutBack",
+            "inElastic", "outElastic", "inOutElastic", "inBounce", "outBounce", "inOutBounce"];
+}
+
+fn headless_out_bounce(t) {
+    if (t < 1.0 / 2.75) { return 7.5625 * t * t; }
+    if (t < 2.0 / 2.75) {
+        t = t - 1.5 / 2.75;
+        return 7.5625 * t * t + 0.75;
+    }
+    if (t < 2.5 / 2.75) {
+        t = t - 2.25 / 2.75;
+        return 7.5625 * t * t + 0.9375;
+    }
+    t = t - 2.625 / 2.75;
+    return 7.5625 * t * t + 0.984375;
+}
+
+fn headless_out_elastic(t) {
+    if (t <= 0.0) { return 0.0; }
+    if (t >= 1.0) { return 1.0; }
+    let p = 0.3;
+    return math_pow(2.0, -10.0 * t) * math_sin((t - p / 4.0) * (2.0 * 3.14159265358979323846) / p) + 1.0;
+}
+
+fn headless_in_elastic(t) { return 1.0 - headless_out_elastic(1.0 - t); }
+
+# the curves by name: a map of functions (made once, kept in HEADLESS)
+fn headless_curves() {
+    let pi = 3.14159265358979323846;
+    let s = 1.70158;
+    let s2 = s * 1.525;
+    let pw = math_pow;
+    return {
+        "linear": fn(t) { return t; },
+        "inQuad": fn(t) { return t * t; },
+        "outQuad": fn(t) { return 1.0 - (1.0 - t) * (1.0 - t); },
+        "inOutQuad": fn(t) {
+            if (t < 0.5) { return 2.0 * t * t; }
+            return 1.0 - pw(-2.0 * t + 2.0, 2.0) / 2.0;
+        },
+        "inCubic": fn(t) { return t * t * t; },
+        "outCubic": fn(t) { return 1.0 - pw(1.0 - t, 3.0); },
+        "inOutCubic": fn(t) {
+            if (t < 0.5) { return 4.0 * t * t * t; }
+            return 1.0 - pw(-2.0 * t + 2.0, 3.0) / 2.0;
+        },
+        "inQuart": fn(t) { return t * t * t * t; },
+        "outQuart": fn(t) { return 1.0 - pw(1.0 - t, 4.0); },
+        "inOutQuart": fn(t) {
+            if (t < 0.5) { return 8.0 * t * t * t * t; }
+            return 1.0 - pw(-2.0 * t + 2.0, 4.0) / 2.0;
+        },
+        "inQuint": fn(t) { return t * t * t * t * t; },
+        "outQuint": fn(t) { return 1.0 - pw(1.0 - t, 5.0); },
+        "inOutQuint": fn(t) {
+            if (t < 0.5) { return 16.0 * t * t * t * t * t; }
+            return 1.0 - pw(-2.0 * t + 2.0, 5.0) / 2.0;
+        },
+        "inSine": fn(t) { return 1.0 - math_cos(t * pi / 2.0); },
+        "outSine": fn(t) { return math_sin(t * pi / 2.0); },
+        "inOutSine": fn(t) { return 0.0 - (math_cos(pi * t) - 1.0) / 2.0; },
+        "inExpo": fn(t) { return pw(2.0, 10.0 * t - 10.0); },
+        "outExpo": fn(t) { return 1.0 - pw(2.0, -10.0 * t); },
+        "inOutExpo": fn(t) {
+            if (t < 0.5) { return pw(2.0, 20.0 * t - 10.0) / 2.0; }
+            return (2.0 - pw(2.0, -20.0 * t + 10.0)) / 2.0;
+        },
+        "inCirc": fn(t) { return 1.0 - math_sqrt(1.0 - t * t); },
+        "outCirc": fn(t) { return math_sqrt(1.0 - (t - 1.0) * (t - 1.0)); },
+        "inOutCirc": fn(t) {
+            if (t < 0.5) { return (1.0 - math_sqrt(1.0 - 4.0 * t * t)) / 2.0; }
+            return (math_sqrt(1.0 - pw(-2.0 * t + 2.0, 2.0)) + 1.0) / 2.0;
+        },
+        "inBack": fn(t) { return (s + 1.0) * t * t * t - s * t * t; },
+        "outBack": fn(t) { return 1.0 + (s + 1.0) * pw(t - 1.0, 3.0) + s * pw(t - 1.0, 2.0); },
+        "inOutBack": fn(t) {
+            if (t < 0.5) { return (pw(2.0 * t, 2.0) * ((s2 + 1.0) * 2.0 * t - s2)) / 2.0; }
+            return (pw(2.0 * t - 2.0, 2.0) * ((s2 + 1.0) * (t * 2.0 - 2.0) + s2) + 2.0) / 2.0;
+        },
+        "inElastic": headless_in_elastic,
+        "outElastic": headless_out_elastic,
+        "inOutElastic": fn(t) {
+            if (t < 0.5) { return headless_in_elastic(t * 2.0) / 2.0; }
+            return headless_out_elastic(t * 2.0 - 1.0) / 2.0 + 0.5;
+        },
+        "inBounce": fn(t) { return 1.0 - headless_out_bounce(1.0 - t); },
+        "outBounce": headless_out_bounce,
+        "inOutBounce": fn(t) {
+            if (t < 0.5) { return (1.0 - headless_out_bounce(1.0 - 2.0 * t)) / 2.0; }
+            return (1.0 + headless_out_bounce(2.0 * t - 1.0)) / 2.0;
+        }
+    };
+}
+
+fn headless_ease(name, t) {
+    if (HEADLESS.curves == null) { HEADLESS.curves = headless_curves(); }
+    let f = HEADLESS.curves[name];
+    assert(f != null, "love.tween: unknown easing " + name);
+    t = t * 1.0;
+    if (t <= 0.0) { return 0.0; }
+    if (t >= 1.0) { return 1.0; }
+    return f(t);
+}
+
+fn headless_channels(v) {
+    if (type(v) == "array") {
+        let out = [];
+        for (let i = 0; i < len(v); i++) { append(out, v[i] * 1.0); }
+        return out;
+    }
+    return [v * 1.0];
+}
+
+fn headless_tween_step(tw, to, duration, easing, delay) {
+    let values = headless_channels(to);
+    assert(len(values) == len(tw.from), "love.tween: this tween carries " + len(tw.from) + " values");
+    if (easing == null) { easing = "linear"; }
+    headless_ease(easing, 0.5);
+    append(tw.steps, {"to": values, "duration": math_max(0.0, duration * 1.0), "delay": math_max(0.0, delay * 1.0),
+                      "easing": easing});
+    tw.done = false;
+}
+
+fn headless_tween_new(from, to, duration, easing=null, delay=0.0) {
+    let values = headless_channels(from);
+    let tw = {"what": "tween", "array": type(from) == "array" || type(to) == "array", "from": values,
+              "current": headless_channels(from), "steps": [], "step": 0, "elapsed": 0.0, "loops": 0,
+              "yoyo": false, "reversed": false, "done": false, "paused": false};
+    headless_tween_step(tw, to, duration, easing, delay);
+    return tw;
+}
+
+fn headless_tween_apply(tw, index, local) {
+    let s = tw.steps[index];
+    let a = tw.from;
+    if (index > 0) { a = tw.steps[index - 1].to; }
+    let b = s.to;
+    if (tw.reversed) {
+        let swap = a;
+        a = b;
+        b = swap;
+    }
+    let k = headless_ease(s.easing, local);
+    for (let c = 0; c < len(a); c++) { tw.current[c] = a[c] + (b[c] - a[c]) * k; }
+}
+
+fn headless_tween_finish(tw) {
+    if (tw.loops == 0) {
+        tw.done = true;
+        return true;
+    }
+    if (tw.loops > 0) { tw.loops = tw.loops - 1; }
+    if (tw.yoyo) { tw.reversed = !tw.reversed; }
+    tw.step = 0;
+    tw.elapsed = 0.0;
+    if (tw.reversed) { headless_tween_apply(tw, len(tw.steps) - 1, 0.0); }
+    else { headless_tween_apply(tw, 0, 0.0); }
+    return false;
+}
+
+fn headless_tween_update(tw, dt) {
+    if (tw.done || tw.paused || len(tw.steps) == 0) { return tw.done; }
+    dt = dt * 1.0;
+    while (dt > 0.0) {
+        let index = tw.step;
+        if (tw.reversed) { index = len(tw.steps) - 1 - tw.step; }
+        let s = tw.steps[index];
+        let span = s.delay + s.duration;
+        if (tw.elapsed + dt < span) {
+            tw.elapsed = tw.elapsed + dt;
+            dt = 0.0;
+        } else {
+            dt = dt - (span - tw.elapsed);
+            tw.elapsed = span;
+        }
+        let local = 1.0;
+        if (s.duration > 0.0) {
+            let into = tw.elapsed - s.delay;
+            local = 0.0;
+            if (into > 0.0) { local = math_min(1.0, into / s.duration); }
+        } elif (tw.elapsed < s.delay) { local = 0.0; }
+        headless_tween_apply(tw, index, local);
+        if (tw.elapsed < span) { break; }
+        tw.step = tw.step + 1;
+        tw.elapsed = 0.0;
+        if (tw.step >= len(tw.steps)) {
+            if (headless_tween_finish(tw)) { break; }
+        }
+    }
+    return tw.done;
+}
+
+fn headless_tween_get(tw) {
+    if (!tw.array) { return tw.current[0]; }
+    let out = [];
+    for (let i = 0; i < len(tw.current); i++) { append(out, tw.current[i]); }
+    return out;
+}
+
+fn headless_tween_duration(tw) {
+    let total = 0.0;
+    for (let i = 0; i < len(tw.steps); i++) { total = total + tw.steps[i].delay + tw.steps[i].duration; }
+    return total;
+}
+
+fn headless_tween_progress(tw) {
+    if (len(tw.steps) == 0 || tw.done) { return 1.0; }
+    let total = headless_tween_duration(tw);
+    if (total <= 0.0) { return 1.0; }
+    let at = 0.0;
+    for (let i = 0; i < tw.step && i < len(tw.steps); i++) {
+        let index = i;
+        if (tw.reversed) { index = len(tw.steps) - 1 - i; }
+        at = at + tw.steps[index].delay + tw.steps[index].duration;
+    }
+    at = at + tw.elapsed;
+    return math_max(0.0, math_min(1.0, at / total));
+}
+
+fn headless_tween_reset(tw) {
+    tw.step = 0;
+    tw.elapsed = 0.0;
+    tw.done = false;
+    tw.reversed = false;
+    for (let i = 0; i < len(tw.from); i++) { tw.current[i] = tw.from[i]; }
+}
+
+fn headless_tween_seek(tw, progress) {
+    if (len(tw.steps) == 0) { return; }
+    progress = math_max(0.0, math_min(1.0, progress * 1.0));
+    headless_tween_reset(tw);
+    let target = headless_tween_duration(tw) * progress;
+    if (target <= 0.0) {
+        headless_tween_apply(tw, 0, 0.0);
+        return;
+    }
+    let loops = tw.loops;
+    let yoyo = tw.yoyo;
+    tw.loops = 0;
+    tw.yoyo = false;
+    headless_tween_update(tw, target);
+    tw.loops = loops;
+    tw.yoyo = yoyo;
+    if (loops != 0) { tw.done = false; }
+}
+
+fn headless_tween() {
+    return {"new": headless_tween_new,
+            "then": fn(tw, to, duration, easing=null, delay=0.0) {
+                headless_tween_step(tw, to, duration, easing, delay);
+                return tw;
+            },
+            "update": headless_tween_update,
+            "get": headless_tween_get,
+            "isDone": fn(tw) { return tw.done; },
+            "getProgress": headless_tween_progress,
+            "getDuration": headless_tween_duration,
+            "setLoops": fn(tw, n, yoyo=false) {
+                tw.loops = n;
+                tw.yoyo = yoyo == true;
+            },
+            "seek": headless_tween_seek,
+            "reset": headless_tween_reset,
+            "setPaused": fn(tw, p) { tw.paused = p == true; },
+            "isPaused": fn(tw) { return tw.paused; },
+            "ease": headless_ease,
+            "getEasings": headless_tween_easings};
+}
+
+let love = {
+    "graphics": {
+        "newImage": headless_image,
+        "newQuad": fn(x, y, w, h, iw, ih) { return {"what": "quad", "x": x, "y": y, "w": w, "h": h}; },
+        "newSpriteBatch": headless_batch,
+        "newShader": fn(code) { return {"what": "shader"}; },
+        "newCanvas": fn(w, h) { return {"what": "canvas", "w": w, "h": h}; },
+        "setCanvas": fn(c=null) { HEADLESS.canvas = c; },
+        "draw": headless_draw,
+        "setColor": headless_none,
+        "getColor": fn() { return [255, 255, 255, 255]; },
+        "setShader": headless_none,
+        "setBlendMode": headless_none,
+        "setScissor": headless_none,
+        "setBackgroundColor": headless_none,
+        "clear": headless_none,
+        "push": headless_none,
+        "pop": headless_none,
+        "origin": headless_none,
+        "translate": headless_none,
+        "scale": headless_none,
+        "rotate": headless_none,
+        "captureScreenshot": fn(path) { return true; },
+        "batch": {"add": headless_batch_add, "clear": headless_batch_clear,
+                  "setColor": headless_none}
+    },
+    "image": {
+        "getWidth": fn(img) { return img.w; },
+        "getHeight": fn(img) { return img.h; },
+        "setFilter": headless_none
+    },
+    "shader": {"send": headless_none},
+    "geometry": {"rectangle": headless_draw},
+    "window": {
+        "getWidth": fn() { return HEADLESS.window[0]; },
+        "getHeight": fn() { return HEADLESS.window[1]; },
+        "getSafeArea": fn() { return [0, 0, HEADLESS.window[0], HEADLESS.window[1]]; }
+    },
+    "system": {"getOS": fn() { return HEADLESS.os; }},
+    "keyboard": {"isDown": fn(key) { return HEADLESS.keys[key] == true; }},
+    "mouse": {
+        "isDown": fn(b) { return HEADLESS.buttons[b] == true; },
+        "getX": fn() { return HEADLESS.mouse[0]; },
+        "getY": fn() { return HEADLESS.mouse[1]; }
+    },
+    "joystick": {
+        "getCount": fn() { return len(HEADLESS.pads); },
+        "getJoysticks": headless_joysticks,
+        "isConnected": fn(id) { return headless_pad(id) != null; },
+        "isGamepad": fn(id) {
+            let p = headless_pad(id);
+            return p != null && p.gamepad;
+        },
+        "isDown": fn(id, name) {
+            let p = headless_pad(id);
+            return p != null && p.buttons[name] == true;
+        },
+        "getGamepadAxis": fn(id, n) {
+            let p = headless_pad(id);
+            if (p == null) { return 0.0; }
+            return p.axes[n];
+        },
+        "getAxisCount": fn(id) { return 0; },
+        "getAxis": fn(id, n) { return 0.0; },
+        "getHatCount": fn(id) { return 0; },
+        "getHat": fn(id, n) { return 0; },
+        "getGamepadType": fn(id) {
+            let p = headless_pad(id);
+            if (p == null) { return "xboxone"; }
+            return p.type;
+        },
+        "getButtonLabel": fn(id, b) {
+            let p = headless_pad(id);
+            if (p == null) { return b; }
+            let l = p.labels[b];
+            if (l == null) { return "unknown"; }
+            return l;
+        },
+        "getName": fn(id) {
+            let p = headless_pad(id);
+            if (p == null) { return "a pad"; }
+            return p.name;
+        },
+        "hasVibration": fn(id) {
+            let p = headless_pad(id);
+            return p != null && p.motor;
+        },
+        "setVibration": fn(id, low, high, seconds) {
+            let p = headless_pad(id);
+            if (p == null || !p.motor) { return false; }
+            append(p.rumbles, [low, high, seconds]);
+            return true;
+        }
+    },
+    "event": {"quit": fn() { HEADLESS.quit = true; }},
+    "tween": headless_tween()
+};

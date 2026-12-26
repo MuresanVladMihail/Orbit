@@ -1,0 +1,123 @@
+# ============================================================================
+#  OrbitPlatform -- what differs between a desktop and a phone.
+#
+#  The parent answers for a desktop. A game makes members of it (one file per
+#  platform) and picks one with orbit_platform_name().
+#
+#    let p = OrbitPlatform(name);          name: "desktop", "phone", ...
+#    p.name
+#    p.save_dir(game) -> a folder that can be written, ending in "/" (made if
+#                        it is missing). Desktop: the user's own folder for
+#                        `game` (macOS: ~/Library/Application Support/<game>/,
+#                        Linux: $XDG_DATA_HOME or ~/.local/share/<game>/,
+#                        Windows: %APPDATA%/<game>/). If none can be made: "".
+#                        Without `game`: the folder of the last call that had
+#                        one ("" before any: files then lie in the folder the
+#                        game was started in). OrbitStore asks this way.
+#    p.has_window() -> true    a desktop window can change size
+#    p.can_quit() -> true      a phone app never quits by itself
+#    p.touch_layer() -> null   the touch controls, if this platform has any
+#    p.hint(action) -> ""      the name of the picture for a key or button
+#    p.safe_area() -> [x, y, w, h] in window pixels (love.window.getSafeArea)
+#    p.pixels_per_point() -> 1.0
+#    p.on_visible(visible), p.on_focus(focused)     hooks, do nothing here
+#
+#    orbit_platform_name() -> "phone" on iOS and Android, else "desktop"
+# ============================================================================
+# Where the user's own folder for a game lies, per system (the names are
+# those of love.system.getOS()). Each row is one try: an environment variable
+# that names a folder, and the folders below it. The first try whose variable
+# is set and whose folder exists wins. `probe` is the file written and removed
+# again to see that the folder takes files.
+fn orbit_platform_spec() {
+    return {"folders": {"macOS": [["HOME", ["Library", "Application Support"]]],
+                        "Linux": [["XDG_DATA_HOME", []], ["HOME", [".local", "share"]]],
+                        "Windows": [["APPDATA", []], ["USERPROFILE", ["AppData", "Roaming"]]]},
+            "other": "Linux",
+            "phones": {"iOS": "phone", "Android": "phone"},
+            "probe": ".orbit_probe"};
+}
+
+fn orbit_platform_name() {
+    let name = orbit_platform_spec().phones[love.system.getOS()];
+    if (name == null) { return "desktop"; }
+    return name;
+}
+
+# `folder` (it exists) + "/" + each of `parts`, made where missing.
+# Gives the path ending in "/", or "" when a part cannot be made.
+fn orbit_platform_make(folder, parts) {
+    let path = folder;
+    let last = path[len(path) - 1];
+    if (last == "/" || last == "\\") { path = string_substr(path, 0, len(path) - 1); }
+    for (let i = 0; i < len(parts); i++) {
+        path = path + "/" + parts[i];
+        if (io_filetype(path) != "directory") { io_mkdir(path); }
+        if (io_filetype(path) != "directory") { return ""; }
+    }
+    return path + "/";
+}
+
+# true when a file can be written in `folder` (ends in "/")
+fn orbit_platform_writable(folder) {
+    let probe = folder + orbit_platform_spec().probe;
+    let f = io_open(probe, "w");
+    io_write(f, "ok");
+    let closed = io_close(f);
+    io_remove(probe);
+    return closed;
+}
+
+# The user's folder for `game` by the rules of the system `os`, made if it is
+# missing: "<folder>/" or "". Never stops the game.
+fn orbit_platform_folder(os, game) {
+    let spec = orbit_platform_spec();
+    let tries = spec.folders[os];
+    if (tries == null) { tries = spec.folders[spec.other]; }
+    for (let i = 0; i < len(tries); i++) {
+        let base = os_getenv(tries[i][0]);
+        if (base != null && base != "" && io_filetype(base) == "directory") {
+            let parts = [];
+            for (let k = 0; k < len(tries[i][1]); k++) { append(parts, tries[i][1][k]); }
+            append(parts, game);
+            let made = pcall(orbit_platform_make, base, parts);
+            if (made.ok && made.value != "") {
+                let writable = pcall(orbit_platform_writable, made.value);
+                if (writable.ok && writable.value == true) { return made.value; }
+            }
+        }
+    }
+    return "";
+}
+
+fn OrbitPlatform(name) {
+    let p = {"name": name};
+    let folders = {};               # game -> folder, asked once per game
+    let last = {"folder": ""};      # the folder of the last call with a game
+
+    p.save_dir = fn(game) {
+        if (game == null || game == "") { return last.folder; }
+        if (folders[game] == null) {
+            folders[game] = orbit_platform_folder(love.system.getOS(), game);
+        }
+        last.folder = folders[game];
+        return last.folder;
+    };
+
+    p.has_window = fn() { return true; };
+
+    p.can_quit = fn() { return true; };
+
+    p.touch_layer = fn() { return null; };
+
+    p.hint = fn(action) { return ""; };
+
+    p.safe_area = fn() { return love.window.getSafeArea(); };
+
+    p.pixels_per_point = fn() { return 1.0; };
+
+    p.on_visible = fn(visible) {};
+
+    p.on_focus = fn(focused) {};
+    return p;
+}

@@ -1,0 +1,114 @@
+# ============================================================================
+#  OrbitStage -- a stack of scenes; the top one is played.
+#
+#  A scene is any map that may have: enter(data), leave(), update(dt), draw(),
+#  on_hidden() (another scene was pushed over it), on_shown() (it is on top
+#  again), and the field `see_through` (true: the scene below is drawn first).
+#
+#    let stage = OrbitStage();
+#    stage.push(scene, data)      scene.enter(data); the one below: on_hidden()
+#    stage.pop()                  top.leave(); the new top: on_shown()
+#    stage.replace(scene, data)   leave the top, enter the new one in its place
+#    stage.top() -> scene or null
+#    stage.depth() -> how many
+#    stage.update(dt)             the top scene only
+#    stage.draw()                 from the lowest scene that is not hidden by
+#                                 an opaque one, upwards
+#
+#  push, pop and replace called from inside update() or draw() take effect
+#  when that update() or draw() has returned, in the order they were asked, so
+#  a scene is never left in the middle of its own function. The same holds
+#  inside enter(), leave(), on_hidden() and on_shown().
+#  pop() on an empty stage does nothing; replace() on an empty stage pushes.
+# ============================================================================
+fn OrbitStage() {
+    let stage = {};
+    let scenes = [];                # the lowest first
+    let waiting = [];               # asked while busy: [name of the change, scene, data]
+    let state = {"busy": 0};        # above 0 inside a scene's function
+
+    # a scene's function, if the scene has it
+    let call = fn(scene, name, data) {
+        let f = scene[name];
+        if (f != null) { f(data); }
+    };
+    let call_plain = fn(scene, name) {
+        let f = scene[name];
+        if (f != null) { f(); }
+    };
+
+    # the changes themselves; they run only when no scene function is running
+    let changes = {};
+    changes.push = fn(scene, data) {
+        if (len(scenes) > 0) { call_plain(scenes[len(scenes) - 1], "on_hidden"); }
+        append(scenes, scene);
+        call(scene, "enter", data);
+    };
+    changes.pop = fn(scene, data) {
+        if (len(scenes) == 0) { return; }
+        let top = delete(scenes, len(scenes) - 1);
+        call_plain(top, "leave");
+        if (len(scenes) > 0) { call_plain(scenes[len(scenes) - 1], "on_shown"); }
+    };
+    changes.replace = fn(scene, data) {
+        if (len(scenes) > 0) {
+            let top = delete(scenes, len(scenes) - 1);
+            call_plain(top, "leave");
+        }
+        append(scenes, scene);
+        call(scene, "enter", data);
+    };
+
+    # run what was asked meanwhile, in the order it was asked
+    let settle = fn() {
+        while (state.busy == 0 && len(waiting) > 0) {
+            let next = delete(waiting, 0);
+            state.busy = 1;
+            changes[next[0]](next[1], next[2]);
+            state.busy = 0;
+        }
+    };
+
+    let ask = fn(name, scene, data) {
+        append(waiting, [name, scene, data]);
+        settle();
+    };
+
+    stage.push = fn(scene, data=null) { ask("push", scene, data); };
+
+    stage.pop = fn() { ask("pop", null, null); };
+
+    stage.replace = fn(scene, data=null) { ask("replace", scene, data); };
+
+    stage.top = fn() {
+        if (len(scenes) == 0) { return null; }
+        return scenes[len(scenes) - 1];
+    };
+
+    stage.depth = fn() { return len(scenes); };
+
+    # update() is called from outside every scene, so nothing can be running:
+    # a scene function that stopped with an error (caught by the caller) must
+    # not block the stage for ever.
+    stage.update = fn(dt) {
+        state.busy = 0;
+        settle();
+        if (len(scenes) > 0) {
+            state.busy = 1;
+            call(scenes[len(scenes) - 1], "update", dt);
+            state.busy = 0;
+        }
+        settle();
+    };
+
+    stage.draw = fn() {
+        let first = len(scenes) - 1;
+        while (first > 0 && scenes[first].see_through == true) { first = first - 1; }
+        let before = state.busy;
+        state.busy = 1;
+        for (let i = first; i >= 0 && i < len(scenes); i++) { call_plain(scenes[i], "draw"); }
+        state.busy = before;
+        settle();
+    };
+    return stage;
+}

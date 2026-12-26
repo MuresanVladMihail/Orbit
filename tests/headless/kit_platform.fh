@@ -1,0 +1,67 @@
+# Check the platform without creating a real save directory.
+include "love.fh"
+include "../../orbit_2d.fh"
+
+fn platform_test_same(got, want, what) {
+    assert(orbit_same(got, want) == "", what + ": " + json_stringify(got) + ", not " + json_stringify(want));
+}
+
+fn main() {
+    # which member a system gets (the names of love.system.getOS())
+    let systems = [["macOS", "desktop"], ["OS X", "desktop"], ["Windows", "desktop"], ["Linux", "desktop"],
+                   ["iOS", "phone"], ["Android", "phone"], ["Emscripten", "desktop"], ["", "desktop"]];
+    for (let i = 0; i < len(systems); i++) {
+        HEADLESS.os = systems[i][0];
+        assert(orbit_platform_name() == systems[i][1], systems[i][0] + " is a " + systems[i][1]);
+    }
+    HEADLESS.os = "macOS";
+
+    # the desktop answers of the parent
+    let p = OrbitPlatform("desktop");
+    assert(p.name == "desktop", "the name it was given");
+    assert(p.has_window() == true && p.can_quit() == true, "a desktop has a window and can quit");
+    assert(p.touch_layer() == null, "no touch controls");
+    assert(p.hint("fire") == "" && p.hint("") == "", "no hint pictures");
+    assert(p.pixels_per_point() == 1.0, "one pixel per point");
+    p.on_visible(false);
+    p.on_visible(true);
+    p.on_focus(false);
+    p.on_focus(true);
+    assert(p.name == "desktop" && p.has_window() == true, "the hooks change nothing");
+
+    # the safe area is the engine's, asked every time
+    HEADLESS.window = [960, 540];
+    platform_test_same(p.safe_area(), [0, 0, 960, 540], "the safe area of a desktop is the window");
+    HEADLESS.window = [1440, 900];
+    platform_test_same(p.safe_area(), [0, 0, 1440, 900], "it follows the window");
+    let notch = love.window.getSafeArea;
+    love.window.getSafeArea = fn() { return [132, 0, 2358, 1170]; };
+    platform_test_same(p.safe_area(), [132, 0, 2358, 1170], "what the engine says, as it is");
+    love.window.getSafeArea = notch;
+
+    # any name; a member replaces what differs and keeps the rest
+    let phone = OrbitPlatform("phone");
+    phone.has_window = fn() { return false; };
+    phone.can_quit = fn() { return false; };
+    phone.hint = fn(action) { return "tap_" + action; };
+    assert(phone.name == "phone" && phone.has_window() == false && phone.can_quit() == false &&
+           phone.hint("fire") == "tap_fire", "a member replaces methods");
+    assert(phone.touch_layer() == null && phone.pixels_per_point() == 1.0, "and keeps the others");
+    assert(p.has_window() == true && p.hint("fire") == "", "two platforms do not share their methods");
+
+    # the table of user folders: every system has tries, each try a variable and parts
+    let spec = orbit_platform_spec();
+    let names = ["macOS", "Linux", "Windows"];
+    for (let i = 0; i < len(names); i++) {
+        let tries = spec.folders[names[i]];
+        assert(type(tries) == "array" && len(tries) > 0, names[i] + " has tries");
+        for (let k = 0; k < len(tries); k++) {
+            assert(type(tries[k][0]) == "string" && type(tries[k][1]) == "array", names[i] + ": a variable and parts");
+        }
+    }
+    assert(spec.folders[spec.other] != null, "the system for others is in the table");
+    assert(spec.folders.macOS[0][0] == "HOME" && spec.folders.macOS[0][1][1] == "Application Support",
+           "macOS: ~/Library/Application Support");
+    assert(spec.probe != "", "a probe file name");
+    print("OK\n");
+}

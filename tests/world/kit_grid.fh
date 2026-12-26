@@ -1,0 +1,422 @@
+# OrbitGrid: at, set, move (walls stop a body from every side, it slides, it
+# never ends inside a wall), clear (lines of sight, corners), flood (single and multiple sources).
+include "../../orbit_logic.fh"
+
+# a grid from rows of letters: '#' is a wall (bits 3), 'o' a pit (bit 1 only)
+fn grid_of(rows) {
+    let h = len(rows);
+    let w = len(rows[0]);
+    let bits = [];
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            let c = string_substr(rows[y], x, 1);
+            if (c == "#") { append(bits, 3); }
+            elif (c == "o") { append(bits, 1); }
+            else { append(bits, 0); }
+        }
+    }
+    return OrbitGrid(w, h, bits, 16);
+}
+
+# does the box overlap a tile with the mask? Every tile is tried: slow and
+# written differently from move() on purpose.
+fn in_wall(g, x, y, rx, ry, mask) {
+    for (let ty = 0; ty < g.h; ty++) {
+        for (let tx = 0; tx < g.w; tx++) {
+            if ((g.bits[ty * g.w + tx] & mask) != 0) {
+                if (x + rx > tx * 16 && x - rx < tx * 16 + 16 && y + ry > ty * 16 && y - ry < ty * 16 + 16) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+# does the line touch a tile with the mask? Every tile is tried, with the
+# slab test, written differently from clear() on purpose.
+fn line_hits(g, x0, y0, x1, y1, mask) {
+    for (let ty = 0; ty < g.h; ty++) {
+        for (let tx = 0; tx < g.w; tx++) {
+            if ((g.bits[ty * g.w + tx] & mask) != 0) {
+                let t0 = 0.0;
+                let t1 = 1.0;
+                let ok = true;
+                let dx = x1 - x0;
+                let dy = y1 - y0;
+                if (dx == 0.0) {
+                    if (x0 < tx * 16 || x0 > tx * 16 + 16) { ok = false; }
+                } else {
+                    let a = (tx * 16 - x0) / dx;
+                    let b = (tx * 16 + 16 - x0) / dx;
+                    if (a > b) { let t = a; a = b; b = t; }
+                    if (a > t0) { t0 = a; }
+                    if (b < t1) { t1 = b; }
+                }
+                if (dy == 0.0) {
+                    if (y0 < ty * 16 || y0 > ty * 16 + 16) { ok = false; }
+                } else {
+                    let a = (ty * 16 - y0) / dy;
+                    let b = (ty * 16 + 16 - y0) / dy;
+                    if (a > b) { let t = a; a = b; b = t; }
+                    if (a > t0) { t0 = a; }
+                    if (b < t1) { t1 = b; }
+                }
+                if (ok && t0 <= t1) { return true; }
+            }
+        }
+    }
+    return false;
+}
+
+fn test_at_and_set() {
+    let g = grid_of(["####",
+                     "#..#",
+                     "#.o#",
+                     "####"]);
+    assert(g.w == 4 && g.h == 4 && g.tile == 16, "the size is kept");
+    assert(g.at(20.0, 20.0) == 0 && g.at(8.0, 20.0) == 3 && g.at(40.0, 40.0) == 1, "at() reads the tile under a place");
+    assert(g.at(31.9, 31.9) == 0 && g.at(32.0, 32.0) == 1, "a tile begins at its left and upper edge");
+    assert(g.tile_at(1, 1) == 0 && g.tile_at(3, 0) == 3 && g.tile_at(2, 2) == 1, "tile_at() reads by tile numbers");
+    assert(g.at(-1.0, 20.0) == 65535 && g.at(20.0, -0.5) == 65535 && g.at(64.0, 20.0) == 65535
+           && g.at(20.0, 64.0) == 65535, "outside the map everything is set");
+    assert(g.tile_at(-1, 0) == 65535 && g.tile_at(0, 4) == 65535 && g.tile_at(4, 0) == 65535, "tile_at() outside");
+    g.outside = 3;
+    assert(g.at(-1.0, 20.0) == 3 && g.tile_at(9, 9) == 3, "outside can be changed");
+    g.set(1, 1, 16, true);
+    assert(g.tile_at(1, 1) == 16, "set() sets a bit");
+    g.set(1, 1, 2, true);
+    g.set(1, 1, 16, false);
+    assert(g.tile_at(1, 1) == 2, "set() clears one bit and keeps the others");
+    g.set(1, 1, 16, false);
+    assert(g.tile_at(1, 1) == 2, "clearing a bit that is not set changes nothing");
+    g.set(1, 1, 8, 1);
+    assert(g.tile_at(1, 1) == 10, "1 sets as true does");
+    g.set(1, 1, 8, 0);
+    assert(g.tile_at(1, 1) == 2, "0 clears as false does");
+    g.set(-1, 0, 1, true);
+    g.set(0, 9, 1, true);
+    assert(len(g.bits) == 16, "set() outside the map does nothing");
+    let bits = [0, 0, 0, 0];
+    let own = OrbitGrid(2, 2, bits);
+    own.set(1, 1, 1, true);
+    assert(bits[3] == 1 && own.bits == bits && own.tile == 16, "the grid keeps the array it was given");
+}
+
+fn test_move_walls() {
+    # free ground: tiles 2 .. 7 by 2 .. 5, that is 32 .. 128 px by 32 .. 96 px
+    let g = grid_of(["##########",
+                     "##########",
+                     "##......##",
+                     "##......##",
+                     "##......##",
+                     "##......##",
+                     "##########",
+                     "##########"]);
+    let body = {"x": 80.0, "y": 64.0};
+    assert(g.move(body, 3.0, 0.0, 1, 5.0, 3.0) == 0 && body.x == 83.0 && body.y == 64.0, "free ground: it just moves");
+    assert(g.move(body, -3.0, 2.0, 1, 5.0, 3.0) == 0 && body.x == 80.0 && body.y == 66.0, "both ways at once");
+    body.y = 64.0;
+
+    # right
+    let hit = 0;
+    for (let i = 0; i < 30; i++) { hit = g.move(body, 3.0, 0.0, 1, 5.0, 3.0); }
+    assert(body.x == 123.0 && hit == 1, "the right wall stops it, touching: " + body.x);
+    assert(type(body.x) == "number", "the place is a decimal");
+    # left
+    for (let i = 0; i < 40; i++) { hit = g.move(body, -3.5, 0.0, 3, 5.0, 3.0); }
+    assert(body.x == 37.0 && hit == 3, "the left wall stops it, touching: " + body.x);
+    # down
+    for (let i = 0; i < 30; i++) { hit = g.move(body, 0.0, 2.5, 2, 5.0, 3.0); }
+    assert(body.y == 93.0 && hit == 2, "the lower wall stops it, touching: " + body.y);
+    # up
+    for (let i = 0; i < 30; i++) { hit = g.move(body, 0.0, -7.9, 1, 5.0, 3.0); }
+    assert(body.y == 35.0 && hit == 1, "the upper wall stops it, touching: " + body.y);
+    assert(body.x == 37.0, "moving up and down did not change x");
+
+    # it slides: pushed up and to the left in the corner it stays, pushed up
+    # and to the right it goes along the upper wall
+    hit = g.move(body, -4.0, -4.0, 1, 5.0, 3.0);
+    assert(body.x == 37.0 && body.y == 35.0 && hit == 1, "in the corner it stays out of both walls");
+    for (let i = 0; i < 10; i++) {
+        hit = g.move(body, 2.0, -2.0, 1, 5.0, 3.0);
+        assert(hit == 1 && body.y == 35.0 && body.x == 37.0 + 2.0 * (i + 1), "it slides along the upper wall");
+    }
+    # along the right wall, downwards
+    body.x = 123.0;
+    for (let i = 0; i < 10; i++) {
+        hit = g.move(body, 6.0, 1.5, 1, 5.0, 3.0);
+        assert(hit == 1 && body.x == 123.0 && body.y == 35.0 + 1.5 * (i + 1), "it slides along the right wall");
+    }
+    # touching is not hitting: along a wall without pushing into it
+    assert(g.move(body, 0.0, 1.0, 1, 5.0, 3.0) == 0 && g.move(body, -1.0, 0.0, 1, 5.0, 3.0) == 0, "touching is free");
+    # the four corners, pushed in diagonally, many times
+    let corners = [[-1, -1, 37.0, 35.0], [1, -1, 123.0, 35.0], [1, 1, 123.0, 93.0], [-1, 1, 37.0, 93.0]];
+    for (let k = 0; k < 4; k++) {
+        let c = corners[k];
+        body.x = 80.0;
+        body.y = 64.0;
+        for (let i = 0; i < 40; i++) {
+            g.move(body, c[0] * 5.3, c[1] * 4.1, 1, 5.0, 3.0);
+            assert(!in_wall(g, body.x, body.y, 5.0, 3.0, 1), "never inside a wall on the way to a corner");
+        }
+        assert(body.x == c[2] && body.y == c[3], "pushed into corner " + k + " it stays out: " + body.x + ", " + body.y);
+    }
+    # a mask that the walls do not have stops nothing
+    body.x = 123.0;
+    body.y = 64.0;
+    assert(g.move(body, 4.0, 0.0, 16, 5.0, 3.0) == 0 && body.x == 127.0, "another mask: no wall");
+    # a body that starts inside a wall may leave, and is not moved further in
+    body.x = 136.0;                     # in the wall tile 8; tile 9 is wall too
+    body.y = 64.0;
+    assert(g.move(body, 6.0, 0.0, 1, 5.0, 3.0) == 1 && body.x == 139.0, "inside a wall: not into the next wall tile");
+    for (let i = 0; i < 4; i++) { g.move(body, -6.0, 0.0, 1, 5.0, 3.0); }
+    assert(body.x == 115.0, "inside a wall: it may leave");
+    assert(!in_wall(g, body.x, body.y, 5.0, 3.0, 1), "and then it is out");
+    # the edge of the map stops like a wall
+    let open = OrbitGrid(4, 4, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 16);
+    let b2 = {"x": 32.0, "y": 32.0};
+    for (let i = 0; i < 20; i++) { g.move(b2, 0.0, 0.0, 1, 5.0, 3.0); hit = open.move(b2, 7.0, 7.0, 1, 5.0, 3.0); }
+    assert(b2.x == 59.0 && b2.y == 61.0 && hit == 1, "the edge of the map stops a body: " + b2.x + ", " + b2.y);
+    for (let i = 0; i < 20; i++) { hit = open.move(b2, -7.0, -7.0, 1, 5.0, 3.0); }
+    assert(b2.x == 5.0 && b2.y == 3.0 && hit == 1, "also the upper left edge: " + b2.x + ", " + b2.y);
+}
+
+fn test_move_pillars() {
+    # pillars and a pit: a body is pushed about by chance and must never be
+    # inside something that stops it
+    let g = grid_of(["################",
+                     "################",
+                     "##............##",
+                     "##..#....o....##",
+                     "##.......o.#..##",
+                     "##..##........##",
+                     "##...#....#...##",
+                     "##........##..##",
+                     "##............##",
+                     "################",
+                     "################"]);
+    # the outer corner of a pillar: tile 4, 3 is 64 .. 80 by 48 .. 64. Coming
+    # from the lower left exactly towards its corner the body must stay out.
+    let body = {"x": 50.0, "y": 76.0};
+    for (let i = 0; i < 30; i++) {
+        g.move(body, 2.0, -2.0, 1, 5.0, 3.0);
+        assert(!in_wall(g, body.x, body.y, 5.0, 3.0, 1), "the corner of a pillar: never inside");
+        if (i == 12) { assert(body.x == 76.0 && body.y == 67.0, "under the pillar it slides along: " + body.y); }
+    }
+    assert(body.x == 110.0 && body.y == 41.0, "it slid past the pillar: " + body.x + ", " + body.y);
+
+    let rng = OrbitRandom(11);
+    let sizes = [[5.0, 3.0], [4.0, 3.0], [7.5, 7.5], [4.3, 2.7]];
+    for (let k = 0; k < 4; k++) {
+        let rx = sizes[k][0];
+        let ry = sizes[k][1];
+        let mask = 1;
+        body.x = 120.0;
+        body.y = 136.0;
+        let stopped = 0;
+        for (let i = 0; i < 3000; i++) {
+            # a direction that stays for a while, so that it runs into things
+            let dx = (rng.below(1601) - 800) / 100.0;
+            let dy = (rng.below(1601) - 800) / 100.0;
+            if (rng.below(4) == 0) { dx = 0.0; }
+            if (rng.below(4) == 0) { dy = 0.0; }
+            for (let s = 0; s < 4; s++) {
+                let ox = body.x;
+                let oy = body.y;
+                let hit = g.move(body, dx, dy, mask, rx, ry);
+                assert(!in_wall(g, body.x, body.y, rx, ry, mask),
+                       "inside a wall at " + body.x + ", " + body.y + " after " + dx + ", " + dy);
+                if (hit == 0) {
+                    assert(body.x == ox + dx && body.y == oy + dy, "nothing stopped it, so it moved all the way");
+                } else {
+                    stopped = stopped + 1;
+                    assert(hit == 1, "the bits of what stopped it, masked");
+                    # never pulled back, never thrown further
+                    assert((body.x - ox) * dx >= 0 && (body.y - oy) * dy >= 0, "a stop never turns it round");
+                    assert(math_abs(body.x - ox) <= math_abs(dx) + 0.001 && math_abs(body.y - oy) <= math_abs(dy) + 0.001,
+                           "a stop never throws it further");
+                    assert(body.x != ox + dx || body.y != oy + dy, "something was stopped");
+                }
+            }
+        }
+        assert(stopped > 300, "the walk ran into things: " + stopped);
+    }
+    # shots cross a pit, feet do not: mask 2 lets the body over the 'o' tiles
+    body.x = 136.0;
+    body.y = 56.0;
+    for (let i = 0; i < 10; i++) { g.move(body, 2.0, 0.0, 1, 4.0, 3.0); }
+    assert(body.x == 140.0, "a pit stops feet: " + body.x);
+    for (let i = 0; i < 10; i++) { g.move(body, 2.0, 0.0, 2, 4.0, 3.0); }
+    assert(body.x == 160.0, "a pit does not stop mask 2: " + body.x);
+}
+
+fn test_clear() {
+    let g = grid_of(["##########",
+                     "#........#",
+                     "#..#.....#",
+                     "#.....o..#",
+                     "#....#...#",
+                     "#...#....#",
+                     "#........#",
+                     "##########"]);
+    assert(g.clear(24.0, 24.0, 136.0, 24.0, 2), "a free row");
+    assert(g.clear(136.0, 24.0, 24.0, 24.0, 2), "and back");
+    assert(g.clear(24.0, 24.0, 24.0, 104.0, 2) && g.clear(24.0, 104.0, 24.0, 24.0, 2), "a free column");
+    assert(g.clear(24.0, 24.0, 24.0, 24.0, 2), "a point on free ground");
+    assert(!g.clear(24.0, 40.0, 136.0, 40.0, 2) && !g.clear(136.0, 40.0, 24.0, 40.0, 2), "a wall in the row");
+    assert(!g.clear(56.0, 24.0, 56.0, 104.0, 2) && !g.clear(56.0, 104.0, 56.0, 24.0, 2), "a wall in the column");
+    # the end tiles count
+    assert(!g.clear(24.0, 24.0, 56.0, 40.0, 2), "the end is in a wall");
+    assert(!g.clear(56.0, 40.0, 24.0, 24.0, 2), "the start is in a wall");
+    assert(!g.clear(56.0, 40.0, 56.0, 40.0, 2), "a point in a wall");
+    assert(!g.clear(24.0, 24.0, 8.0, 24.0, 2) && !g.clear(24.0, 24.0, 24.0, 4.0, 2), "into the border wall");
+    # the pit: feet no, shots yes
+    assert(g.clear(24.0, 56.0, 136.0, 56.0, 2), "a shot crosses the pit");
+    assert(!g.clear(24.0, 56.0, 136.0, 56.0, 1), "feet do not");
+    assert(g.clear(24.0, 56.0, 136.0, 56.0, 16), "a mask that nothing has");
+    # a diagonal exactly through corners. From the middle of tile 1, 1 to the
+    # middle of tile 4, 4 the line goes through the corners 32,32 48,48 64,64.
+    # Tile 3, 2 touches the corner 48,48 (its lower left) and 64,48 is not on
+    # the line; so it is the tile beside a corner: the line grazes it.
+    assert(!g.clear(24.0, 24.0, 72.0, 72.0, 2), "a diagonal that grazes the corner of a wall is stopped");
+    assert(!g.clear(72.0, 72.0, 24.0, 24.0, 2), "the same from the other end");
+    # one pixel lower the line passes the wall and is free
+    assert(g.clear(24.0, 26.0, 70.0, 72.0, 2) && g.clear(70.0, 72.0, 24.0, 26.0, 2), "just beside the corner it is free");
+    # two walls that touch only at a corner (5, 4 and 4, 5): nothing gets
+    # through between them, neither exactly through the corner nor beside it
+    assert(!g.clear(72.0, 72.0, 88.0, 88.0, 2) && !g.clear(88.0, 88.0, 72.0, 72.0, 2), "not through the corner of two walls");
+    assert(!g.clear(70.0, 72.0, 88.0, 90.0, 2) && !g.clear(88.0, 90.0, 70.0, 72.0, 2), "nor just beside it");
+    assert(!g.clear(72.0, 70.0, 90.0, 88.0, 2) && !g.clear(90.0, 88.0, 72.0, 70.0, 2), "nor on the other side");
+    # the other diagonal, past those two, is free: from tile 4, 4 down to the
+    # left is the wall 4, 5, so take the free corner at 96,96 (tiles 5, 5 and 6, 6)
+    assert(g.clear(88.0, 88.0, 104.0, 104.0, 2) && g.clear(104.0, 104.0, 88.0, 88.0, 2), "a free corner is crossed");
+    assert(g.clear(104.0, 88.0, 88.0, 104.0, 2) && g.clear(88.0, 104.0, 104.0, 88.0, 2), "and the other diagonal");
+    # steep and flat lines through a corner: 4,8 -> 20,40 passes 16,32
+    let s = grid_of(["....",
+                     ".#..",
+                     "....",
+                     "...."]);
+    assert(!s.clear(4.0, 8.0, 20.0, 40.0, 2) && !s.clear(20.0, 40.0, 4.0, 8.0, 2), "a steep line grazes a corner");
+    assert(s.clear(3.0, 8.0, 19.0, 40.0, 2) && s.clear(19.0, 40.0, 3.0, 8.0, 2), "a steep line beside it");
+    # a line that leaves the map: the outside stops everything
+    assert(!s.clear(8.0, 8.0, -8.0, 8.0, 2) && !s.clear(-8.0, 8.0, 8.0, 8.0, 2) && !s.clear(8.0, 8.0, 8.0, 70.0, 2),
+           "outside the map nothing is clear");
+    s.outside = 0;
+    assert(s.clear(8.0, 8.0, -40.0, 8.0, 2) && s.clear(-40.0, 8.0, 8.0, 8.0, 2), "unless the outside is free");
+    assert(!s.clear(-8.0, 24.0, 40.0, 24.0, 2) && !s.clear(40.0, 24.0, -8.0, 24.0, 2), "then the walls inside still count");
+    assert(s.clear(-8.0, 40.0, 70.0, 40.0, 2) && s.clear(8.0, 70.0, 8.0, -9.0, 2), "and free rows are free");
+    assert(!s.clear(-8.0, -8.0, 40.0, 40.0, 2) && !s.clear(40.0, 40.0, -8.0, -8.0, 2), "a diagonal from outside, through the wall");
+
+    # many lines by chance against the slow test of every tile
+    let rng = OrbitRandom(5);
+    let free = 0;
+    for (let i = 0; i < 4000; i++) {
+        let x0 = 16.5 + rng.below(12700) / 100.0;
+        let y0 = 16.5 + rng.below(9500) / 100.0;
+        let x1 = 16.5 + rng.below(12700) / 100.0;
+        let y1 = 16.5 + rng.below(9500) / 100.0;
+        if (i % 7 == 0) { x1 = x0; }
+        if (i % 11 == 0) { y1 = y0; }
+        let mask = 1 + (i & 1);
+        let want = !line_hits(g, x0, y0, x1, y1, mask);
+        let got = g.clear(x0, y0, x1, y1, mask);
+        assert(got == want, "line " + x0 + "," + y0 + " -> " + x1 + "," + y1 + " mask " + mask + ": " + got);
+        assert(g.clear(x1, y1, x0, y0, mask) == got, "the same in both directions");
+        if (got) { free = free + 1; }
+    }
+    assert(free > 400 && free < 3600, "both answers were tested: " + free);
+}
+
+fn test_flood_room() {
+    # by hand: 5 a straight step, 7 a diagonal one, and a diagonal only where
+    # both straight neighbours are free
+    let g = grid_of(["#########",
+                     "#.......#",
+                     "#.###...#",
+                     "#...#...#",
+                     "#.#.#.#.#",
+                     "#.#...#.#",
+                     "#########"]);
+    let want = [-1, -1, -1, -1, -1, -1, -1, -1, -1,
+                -1,  0,  5, 10, 15, 20, 25, 30, -1,
+                -1,  5, -1, -1, -1, 25, 27, 32, -1,
+                -1, 10, 15, 20, -1, 30, 32, 34, -1,
+                -1, 15, -1, 25, -1, 35, -1, 39, -1,
+                -1, 20, -1, 30, 35, 40, -1, 44, -1,
+                -1, -1, -1, -1, -1, -1, -1, -1, -1];
+    let out = [];
+    let back = g.flood([1 * 9 + 1], 1, 100000, out);
+    assert(back == out && len(out) == 63, "flood fills the array it was given");
+    for (let i = 0; i < 63; i++) {
+        assert(out[i] == want[i], "tile " + (i % 9) + ", " + tointeger(i / 9) + ": " + out[i] + ", not " + want[i]);
+    }
+    # a limit: -1 where nothing arrives within it
+    g.flood([1 * 9 + 1], 1, 30, out);
+    for (let i = 0; i < 63; i++) {
+        let w = want[i];
+        if (w > 30) { w = -1; }
+        assert(out[i] == w, "limit 30, tile " + i + ": " + out[i] + ", not " + w);
+    }
+    g.flood([1 * 9 + 1], 1, 0, out);
+    assert(out[10] == 0 && out[11] == -1 && out[19] == -1, "limit 0: only the source");
+    # two sources, one given twice; a source outside is skipped
+    g.flood([1 * 9 + 1, 5 * 9 + 7, 1 * 9 + 1, -4, 9999], 1, 100000, out);
+    assert(out[10] == 0 && out[5 * 9 + 7] == 0 && out[4 * 9 + 7] == 5 && out[1 * 9 + 7] == 20 && out[1 * 9 + 5] == 20
+           && out[2 * 9 + 6] == 17 && out[5 * 9 + 5] == 30, "the nearest of two sources");
+    # a grid with no wall around it: the edge is a wall
+    let open = OrbitGrid(3, 3, [0, 0, 0, 0, 0, 0, 0, 0, 0], 16);
+    let far = open.flood([0], 1, 100000, null);
+    let open_want = [0, 5, 10, 5, 7, 12, 10, 12, 14];
+    for (let i = 0; i < 9; i++) { assert(far[i] == open_want[i], "open grid, tile " + i + ": " + far[i]); }
+    # the mask decides what a wall is: with mask 16 nothing is
+    let all = g.flood([10], 16, 100000, null);
+    assert(all[0] == 7 && all[2 * 9 + 2] == 7 && all[6 * 9 + 8] == 5 * 7 + 2 * 5, "another mask: " + all[6 * 9 + 8]);
+}
+
+# A tall divider with one gap. Compare every distance with the sum of
+# unobstructed costs on each side, including the two horizontal gap steps.
+fn test_flood_large() {
+    let w = 123;
+    let h = 75;
+    let bits = [];
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            let wall = 0;
+            if (x == 61 && y != 37) { wall = 1; }
+            append(bits, wall);
+        }
+    }
+    let g = OrbitGrid(w, h, bits, 16);
+    let cost = fn(dx, dy) { return 5 * math_max(dx, dy) + 2 * math_min(dx, dy); };
+    let start = 37 * w;
+    let out = null;
+    for (let mode = 0; mode < 3; mode++) {
+        let sources = [start];
+        let limit = 1000000;
+        if (mode == 1) { limit = 200; }
+        if (mode == 2) { append(sources, start + w - 1); }
+        out = g.flood(sources, 1, limit, out);
+        for (let i = 0; i < len(bits); i++) {
+            let x = i % w;
+            let dy = math_abs(tointeger(i / w) - 37);
+            let want = cost(x, dy);
+            if (x > 61) {
+                want = 310 + cost(x - 62, dy);
+                if (mode == 2) { want = cost(w - 1 - x, dy); }
+            }
+            if (bits[i] != 0 || want > limit) { want = -1; }
+            assert(out[i] == want, "mode " + mode + " tile " + i + " cost " + out[i] + " expected " + want);
+        }
+    }
+}
+
+fn main() {
+    test_at_and_set();
+    test_move_walls();
+    test_move_pillars();
+    test_clear();
+    test_flood_room();
+    test_flood_large();
+    print("OK\n");
+}

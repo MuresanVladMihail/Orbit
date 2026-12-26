@@ -1,0 +1,64 @@
+# OrbitPool (pool.fh) in plain fh: get() makes a map only
+# when none waits, give() keeps it for the next get(), the counts are right,
+# and a busy loop makes no new maps.
+include "../../orbit_logic.fh"
+
+fn main() {
+    let made = {"n": 0};
+    let pool = OrbitPool(fn() {
+        made.n = made.n + 1;
+        return {"x": 0, "y": 0, "serial": made.n};
+    });
+    assert(pool.made == 0 && pool.free == 0 && made.n == 0, "a new pool has made nothing");
+
+    # nothing waits: new maps
+    let a = pool.get();
+    let b = pool.get();
+    assert(a != b && a.serial == 1 && b.serial == 2, "two new maps");
+    assert(pool.made == 2 && pool.free == 0 && made.n == 2, "two made, none free");
+
+    # given back: the same map comes again, the last one given first
+    a.x = 11;
+    pool.give(a);
+    pool.give(b);
+    assert(pool.free == 2 && pool.made == 2, "two wait");
+    let c = pool.get();
+    assert(c == b && pool.free == 1, "the map given last comes first");
+    let d = pool.get();
+    assert(d == a && pool.free == 0, "then the one before");
+    assert(d.x == 11, "get() does not clean a used map");
+    let e = pool.get();
+    assert(e.serial == 3 && pool.made == 3 && made.n == 3, "empty again: a new map");
+
+    # a busy loop: 1000 rounds of 5 gets and 5 gives make only 5 maps more
+    pool.give(c);
+    pool.give(d);
+    pool.give(e);
+    let held = [];
+    for (let round = 0; round < 1000; round++) {
+        for (let k = 0; k < 5; k++) {
+            let p = pool.get();
+            p.x = round;
+            p.y = k;
+            append(held, p);
+        }
+        while (len(held) > 0) { pool.give(delete(held, len(held) - 1)); }
+    }
+    assert(pool.made == 5 && made.n == 5, "a busy loop made only 2 more maps, not " + (pool.made - 3));
+    assert(pool.free == 5, "all five wait at the end");
+
+    # every waiting map is a different one
+    let seen = [];
+    for (let k = 0; k < 5; k++) {
+        let p = pool.get();
+        for (let j = 0; j < len(seen); j++) { assert(seen[j] != p, "a map is never handed out twice"); }
+        append(seen, p);
+    }
+    assert(pool.free == 0 && pool.made == 5, "all handed out");
+
+    # two pools do not share their maps
+    let other = OrbitPool(fn() { return {"other": true}; });
+    pool.give(seen[0]);
+    assert(other.get().other == true && other.made == 1 && pool.free == 1, "pools are separate");
+    print("OK\n");
+}
