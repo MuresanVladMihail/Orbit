@@ -1,5 +1,11 @@
 # Changes
 
+## 0.3.1
+
+* Configure trigger and stick sensitivity per reader. Calling `OrbitPads()` retains the 0.3.0 thresholds and last-input selection.
+* Enable `stick_priority` to keep walking or aiming while another controller sends a button press. Ignored presses must be released before they can act.
+* Add `OrbitSequence` to `orbit_logic.fh` for timed panels. A manual advance and a timeout in the same update count once.
+
 ## 0.3.0
 
 * Add gamepad discovery, active controller tracking, button labels, stick repeat and vibration levels to `orbit_2d.fh`.
