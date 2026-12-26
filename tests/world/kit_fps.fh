@@ -1,0 +1,38 @@
+include "../../fps.fh"
+
+fn main() {
+    let now = 0.0;
+    let meter = OrbitFPS(0.5, fn() { return now; });
+    assert(meter.tick() == null && meter.last == null);
+    for (let i=0; i<4; i++) {
+        meter.begin();
+        now = now + 0.03125;
+        meter.finish();
+        now = now + 0.09375;
+        meter.finish();
+        let reading = meter.tick();
+        if (i < 3) { assert(reading == null); }
+        else { assert(reading == meter.last); }
+    }
+    let first = meter.last;
+    assert(first.count == 4 && first.fps == 8);
+    assert(first.mean_ms == 125 && first.worst_ms == 125 && first.work_ms == 31.25);
+    now = now + 0.125;
+    assert(meter.tick() == null && meter.last == first);
+    now = now + 0.875;
+    let stall = meter.tick();
+    assert(stall.count == 2 && stall.fps == 2 && stall.work_ms == 0);
+    assert(stall.mean_ms == 500 && stall.worst_ms == 875 && first.worst_ms == 125);
+    meter.begin();
+    meter.reset();
+    now = 200.0;
+    meter.finish();
+    assert(meter.tick() == null && meter.last == null);
+    now = 1.0;
+    assert(meter.tick() == null);
+    now = 1.5;
+    assert(meter.tick().count == 1 && meter.last.work_ms == 0);
+    assert(!pcall(OrbitFPS, 0).ok);
+    assert(OrbitFPS().tick() == null);
+    print("OK\n");
+}
