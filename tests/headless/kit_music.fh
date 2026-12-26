@@ -237,6 +237,32 @@ fn kit_music_mute(log, music) {
     print("mute: stops, keeps the track, starts it again\n");
 }
 
+# Restarting the same track creates new sources at zero volume. Compare
+# their levels with the published mix even when the mix has not changed.
+fn kit_music_restore(log, track, count) {
+    let music = OrbitMusic(".engine/fixtures/");
+    music.pressure(1.0);
+    music.play(track);
+    music.update(0.1);
+    music.mute(true);
+    let first = len(log.sources);
+    music.mute(false);
+    assert(len(log.sources) == first + count);
+    for (let i=0; i<count; i++) {
+        assert(kit_music_near(music.volumes[i], 0.6), "current mix survives mute");
+    }
+    music.update(0.1);
+    for (let i=0; i<count; i++) {
+        let src = log.sources[first + i];
+        assert(src.playing && kit_music_near(src.vol, 0.6), "restore volume for " + src.path);
+    }
+    music.mute(true);
+    music.levels(0.25, 0.7);
+    music.mute(false);
+    music.update(0.1);
+    assert(kit_music_near(log.sources[first + count].vol, 0.25), "level changed while muted");
+}
+
 fn kit_music_no_engine() {
     let keep = love.audio;
     love.audio = null;
@@ -261,6 +287,8 @@ fn main() {
     kit_music_drift(log, music);
     kit_music_tracks(log, music);
     kit_music_mute(log, music);
+    kit_music_restore(log, "title", 1);
+    kit_music_restore(log, "first", 3);
     kit_music_no_engine();
     print("OK\n");
 }

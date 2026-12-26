@@ -66,6 +66,7 @@ fn OrbitMusic(folder) {
              "out_from": -1.0, "out_loop": -1, "out_gate": 1.0, "duck": 1.0, "check_at": 0.0,
              "repair": false, "level": spec.level, "stinger": spec.stinger, "logged": {}};
     let srcs = [];                      # the sources of the track that plays
+    let fresh = false;                  # new streams need their first mix
     let old = [];                       # [source, volume]: fading out
     let ducks = [];                     # [level, until]
     let stingers = {};                  # name -> source
@@ -121,6 +122,7 @@ fn OrbitMusic(folder) {
             audio.setVolume(src, 0.0);
             append(srcs, src);
         }
+        fresh = true;
         s.len = audio.getDuration(srcs[0]) * 1.0;
         # all of them in this picture, one right after the other
         for (let i = 0; i < len(srcs); i++) { audio.play(srcs[i]); }
@@ -153,7 +155,11 @@ fn OrbitMusic(folder) {
     };
 
     let set = fn(i, v) {
-        if (abs(v - music.volumes[i]) <= spec.least) { return; }
+        if (abs(v - music.volumes[i]) <= spec.least) {
+            # Unmuting keeps the mix but replaces the silent sources.
+            if (fresh) { audio.setVolume(srcs[i], music.volumes[i]); }
+            return;
+        }
         music.volumes[i] = v;
         audio.setVolume(srcs[i], v);
     };
@@ -253,6 +259,7 @@ fn OrbitMusic(folder) {
         s.pos = pos;
         if (!music.layered) {
             set(0, s.level * s.duck);
+            fresh = false;
             return;
         }
         if (!s.tune && s.out_from >= 0.0) {
@@ -288,6 +295,7 @@ fn OrbitMusic(folder) {
         let fight = 0.0;
         if (s.p > 0.0) { fight = s.level * math_pow(s.p, spec.fight_power) * s.duck; }
         set(2, fight);
+        fresh = false;
     };
 
     music.mute = fn(on) {
