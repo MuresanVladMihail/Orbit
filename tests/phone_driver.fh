@@ -1,0 +1,81 @@
+# Use only in a staged copy of the demo, with the input fixture enabled.
+# Launch twice. The second launch reads the position saved by the first.
+let probe = {"frame": 0, "native": 0, "finger": null};
+
+fn love_touchpressed(t) {
+    probe.native++;
+    pulse_press(t);
+}
+
+fn probe_finger(id, x, y, pt) {
+    return [id, x * pt, y * pt, 0, 0, 1, false];
+}
+
+fn love_update(dt, game) {
+    probe.frame++;
+    let n = probe.frame;
+    let pt = game.platform.pixels_per_point();
+    if (n == 3 && orbit_env_on("ORBIT_READ")) {
+        assert(game.restored && math_abs(game.x - tonumber(orbit_env("ORBIT_READ"))) < 0.00001, "position after restart");
+        print("ORBIT_RESTORED " + game.x + "\n");
+        love.event.quit();
+        return;
+    }
+    if (n == 4) {
+        if (orbit_env("CLOVE_TEST_INPUT") == "touch") {
+            assert(probe.native >= 3, "missing native touch callbacks");
+        }
+        game.touch.cancel_all();
+        probe.start = game.x;
+        probe.finger = probe_finger(80, game.stick.x, game.stick.y, pt);
+        pulse_press(probe.finger);
+        let direction = 1;
+        if (game.x > 0.5) { direction = -1; }
+        probe.finger[1] = probe.finger[1] + direction * 34 * pt;
+        love_touchmoved(probe.finger);
+    }
+    if (n >= 4 && n < 28) {
+        let f = probe.finger;
+        game.update(1.0/60, [[f[0], f[1], f[2], 1, false]]);
+        return;
+    }
+    if (n == 28) {
+        love_touchreleased(probe.finger);
+        assert(math_abs(probe.start-game.x) > 0.02, "the stick moved the square");
+        let press = probe_finger(81, game.button.x, game.button.y, pt);
+        pulse_press(press);
+        love_touchreleased(press);
+    }
+    game.update(1.0/60, []);
+    if (n == 28) {
+        assert(game.age == 0.0, "the button fired");
+        print("ORBIT_SAVED " + game.x + " native " + probe.native + "\n");
+    }
+    if (n == 30) {
+        let cancel = game.touch.cancel_all;
+        probe.leaves = 0;
+        game.touch.cancel_all = fn() { probe.leaves++; cancel(); };
+        love_focus(false);
+        love_visible(false);
+        game.touch.cancel_all = cancel;
+        assert(game.paused && probe.leaves == 1, "one pause for two callbacks");
+        love_visible(true);
+        assert(game.away.away, "waiting for focus");
+        love_focus(true);
+        let click = [game.button.x * pt, game.button.y * pt, "l", false];
+        love_mousepressed(click);
+        assert(!game.button.down, "focus click discarded");
+        love_mousereleased(click);
+    }
+    if (n == 48) {
+        assert(game.paused && game.away.accepts_input(), "explicit resume required");
+        let resume = probe_finger(82, game.button.x, game.button.y, pt);
+        pulse_press(resume);
+        love_touchreleased(resume);
+    }
+    if (n == 49) {
+        assert(!game.paused, "fresh button press resumes");
+        print("ORBIT_PAUSE_OK\n");
+    }
+    if (n == 52) { love.event.quit(); }
+}
