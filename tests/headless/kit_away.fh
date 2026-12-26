@@ -1,0 +1,150 @@
+include "love.fh"
+include "../../env.fh"
+include "../../away.fh"
+
+fn away_test_new(options) {
+    let events = [];
+    let away = OrbitAway(fn(why) { append(events, why); }, fn() { append(events, "back"); }, options);
+    return {"a": away, "events": events};
+}
+
+fn away_test_order(focus_first) {
+    let f = away_test_new({"test": true});
+    let a = f.a;
+    assert(!a.away && a.accepts_input(), "present at start");
+    if (focus_first) { a.focus(false); }
+    else { a.visible(false); }
+    assert(a.away && !a.accepts_input() && len(f.events) == 1, "immediate leave");
+    if (focus_first) { assert(f.events[0] == "focus", "focus reason"); }
+    else { assert(f.events[0] == "hidden", "hidden reason"); }
+    a.focus(false);
+    a.visible(false);
+    a.focus(false);
+    assert(len(f.events) == 1, "duplicate and overlapping absences");
+    if (focus_first) { a.focus(true); }
+    else { a.visible(true); }
+    assert(a.away && !a.accepts_input() && len(f.events) == 1, "return waits for both");
+    a.focus(true);
+    a.visible(true);
+    assert(!a.away && len(f.events) == 2 && f.events[1] == "back", "one return");
+    assert(!a.accepts_input(), "focus click blocked");
+    a.update(3.0);
+    assert(!a.accepts_input(), "slow first frame cannot exhaust the guard");
+    a.update(0.1);
+    a.update(0.1);
+    assert(a.accepts_input(), "fresh input after settling");
+    a.focus(false);
+    assert(a.away && len(f.events) == 3, "the next absence is independent");
+}
+
+fn away_test_startup() {
+    let probes = [];
+    love.window.hasFocus = fn() { append(probes, true); return false; };
+    let f = away_test_new({"test": true});
+    f.a.update(1.0);
+    assert(len(probes) == 0 && !f.a.away, "grace for startup focus");
+    f.a.update(1.1);
+    assert(len(probes) == 1 && f.a.away && f.events[0] == "focus", "a window never focused");
+    f.a.update(3.0);
+    assert(len(probes) == 1, "the startup probe only runs once");
+
+    let phone = away_test_new({"test": true, "has_window": false});
+    phone.a.update(3.0);
+    assert(len(probes) == 1 && !phone.a.away, "non-window platforms skip the probe");
+    phone.a.focus(false);
+    assert(phone.a.away, "non-window platforms still receive focus events");
+
+    let seen = away_test_new({"test": true});
+    seen.a.focus(true);
+    seen.a.update(3.0);
+    assert(len(probes) == 1 && !seen.a.away, "a focus notification makes the probe unnecessary");
+}
+
+fn away_test_mode() {
+    let f = away_test_new({"test": true, "has_window": false});
+    let a = f.a;
+    a.mode_change();
+    a.focus(false);
+    a.update(0.05);
+    assert(!a.away && !a.accepts_input(), "transient focus loss during resize");
+    a.focus(true);
+    assert(len(f.events) == 0, "resize does not emit a leave or return");
+    a.focus(false);
+    assert(a.away && len(f.events) == 1, "resize exception consumed by a complete focus cycle");
+
+    let long = away_test_new({"test": true, "has_window": false});
+    long.a.mode_change();
+    long.a.focus(false);
+    long.a.update(1.0);
+    assert(long.a.away && long.events[0] == "focus", "a sustained focus loss still pauses");
+
+    let idle = away_test_new({"test": true, "has_window": false});
+    idle.a.mode_change();
+    idle.a.update(1.0);
+    idle.a.focus(false);
+    assert(idle.a.away, "an unused resize exception expires");
+
+    let hidden = away_test_new({"test": true, "has_window": false});
+    hidden.a.mode_change();
+    hidden.a.visible(false);
+    assert(hidden.a.away && hidden.events[0] == "hidden", "hiding during resize pauses immediately");
+}
+
+fn away_test_purchase() {
+    let f = away_test_new({"test": true, "has_window": false});
+    let a = f.a;
+    a.purchase(true);
+    a.focus(false);
+    a.update(5.0);
+    assert(!a.away && !a.accepts_input(), "announced dialog may hold focus");
+    a.purchase(false);
+    a.focus(true);
+    assert(len(f.events) == 0 && !a.accepts_input(), "close can precede focus return");
+    a.focus(false);
+    assert(a.away && f.events[0] == "focus", "later loss is independent");
+
+    let hidden = away_test_new({"test": true, "has_window": false});
+    hidden.a.purchase(true);
+    hidden.a.focus(false);
+    hidden.a.visible(false);
+    assert(hidden.a.away && hidden.events[0] == "hidden", "a real background during purchase pauses");
+
+    let completed = away_test_new({"test": true, "has_window": false});
+    completed.a.purchase(true);
+    completed.a.focus(false);
+    completed.a.focus(true);
+    completed.a.focus(false);
+    assert(completed.a.away, "a completed dialog focus cycle consumes the exception");
+
+    let closed = away_test_new({"test": true, "has_window": false});
+    closed.a.purchase(true);
+    closed.a.focus(false);
+    closed.a.purchase(false);
+    closed.a.update(1.0);
+    assert(closed.a.away, "focus loss after purchase closes eventually pauses");
+
+    let idle = away_test_new({"test": true, "has_window": false});
+    idle.a.purchase(true);
+    idle.a.purchase(false);
+    idle.a.focus(false);
+    assert(idle.a.away, "purchase without a focus event leaves no exception");
+}
+
+fn main() {
+    away_test_order(true);
+    away_test_order(false);
+    away_test_startup();
+    away_test_mode();
+    away_test_purchase();
+
+    let hidden = away_test_new(null);
+    hidden.a.focus(false);
+    hidden.a.visible(false);
+    hidden.a.update(3.0);
+    assert(!hidden.a.away && hidden.a.accepts_input() && len(hidden.events) == 0, "CLOVE_HIDDEN disables pausing");
+
+    let scripted = away_test_new({"scripted": true, "test": true});
+    scripted.a.visible(false);
+    assert(scripted.a.away && scripted.events[0] == "hidden", "test forces pausing even when scripted and hidden");
+    print("OK\n");
+}

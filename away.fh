@@ -1,0 +1,91 @@
+# OrbitAway(on_leave, on_back, options=null) tracks focus and visibility.
+# Forward love_focus and love_visible to a.focus(bool) and a.visible(bool).
+# Call a.update(dt) before handling input. Clear held input and open your
+# pause menu in on_leave("focus" or "hidden"). Clear held input in on_back()
+# too. Keep play paused until a fresh press with a.accepts_input() == true.
+# a.away tells whether a leave callback has been sent and is still in effect.
+#
+# Call a.mode_change() immediately before changing the window mode. Call
+# a.purchase(true) before a system purchase dialog, then a.purchase(false)
+# when it finishes. These announce transient focus changes. Hiding still
+# pauses immediately, as does a focus loss that outlasts the mode change.
+#
+# options.scripted disables pausing, as do CLOVE_HIDDEN and screenshots.
+# options.test forces it on. options.has_window=false skips the startup
+# focus check, while still observing all focus and visibility callbacks.
+fn orbit_away_options(options) {
+    if (options == null) { options = {}; }
+    let unattended = options.scripted || orbit_env_on("CLOVE_HIDDEN") || os_getenv("CLOVE_SCREENSHOT") != null;
+    return {"enabled": options.test || !unattended, "probe": options.has_window != false,
+            "startup": 2.0, "transition": 0.35, "settle": 0.25, "max_step": 0.1};
+}
+
+fn orbit_away_sync(a, state, tune, on_leave, on_back) {
+    if (state.focused && state.visible) {
+        state.grace = 0.0;
+        state.purchasing = false;
+        state.settle = tune.settle;
+        if (a.away) {
+            a.away = false;
+            if (on_back != null) { on_back(); }
+        }
+        return;
+    }
+    if (a.away || (state.visible && (state.grace > 0 || state.purchasing))) { return; }
+    a.away = true;
+    state.purchasing = false;
+    state.grace = 0.0;
+    let why = "focus";
+    if (!state.visible) { why = "hidden"; }
+    if (on_leave != null) { on_leave(why); }
+}
+
+fn OrbitAway(on_leave, on_back, options=null) {
+    let tune = orbit_away_options(options);
+    let a = {"away": false};
+    let state = {"focused": true, "visible": true, "purchasing": false,
+                 "settle": 0.0, "grace": 0.0, "probe": tune.probe, "elapsed": 0.0};
+    let sync = fn() { orbit_away_sync(a, state, tune, on_leave, on_back); };
+
+    a.focus = fn(focused) {
+        state.probe = false;
+        if (!tune.enabled || state.focused == focused) { return; }
+        state.focused = focused;
+        sync();
+    };
+    a.visible = fn(visible) {
+        if (!tune.enabled || state.visible == visible) { return; }
+        state.visible = visible;
+        sync();
+    };
+    a.accepts_input = fn() {
+        return state.focused && state.visible && state.settle <= 0.0;
+    };
+    a.mode_change = fn() {
+        if (state.focused && state.visible) { state.grace = tune.transition; }
+    };
+    a.purchase = fn(active) {
+        if (active) {
+            state.purchasing = state.focused && state.visible;
+        } elif (state.purchasing) {
+            state.purchasing = false;
+            if (!state.focused) { state.grace = tune.transition; }
+        }
+    };
+    a.update = fn(dt) {
+        if (!tune.enabled || dt <= 0.0) { return; }
+        state.settle = math_max(0.0, state.settle - math_min(dt, tune.max_step));
+        if (state.grace > 0) {
+            state.grace = math_max(0.0, state.grace - dt);
+            if (state.grace <= 0 && !state.focused) { sync(); }
+        }
+        if (state.probe) {
+            state.elapsed = state.elapsed + dt;
+            if (state.elapsed >= tune.startup) {
+                state.probe = false;
+                if (love.window.hasFocus() == false) { a.focus(false); }
+            }
+        }
+    };
+    return a;
+}
