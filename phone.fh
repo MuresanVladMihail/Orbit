@@ -1,0 +1,21 @@
+# OrbitPhone() is the OrbitPlatform for a touch device. Use its engine safe
+# rectangle and pixel density for layout. Set c.organization and c.identity
+# in config.fh to choose the writable folder returned by p.save_dir().
+fn OrbitPhone() {
+    let p = OrbitPlatform("phone");
+    p.has_window = fn() { return false; };
+    p.can_quit = fn() { return false; };
+    p.pixels_per_point = fn() {
+        let scale = love.graphics.getDPIScale();
+        if (scale > 0) { return scale; }
+        return 1.0;
+    };
+    p.save_dir = fn(game=null) {
+        let found = pcall(fn() { return love.filesystem.getSaveDirectory(); });
+        if (!found.ok || type(found.value) != "string" || found.value == "") { return ""; }
+        let dir = found.value;
+        if (dir[len(dir) - 1] == "/") { return dir; }
+        return dir + "/";
+    };
+    return p;
+}

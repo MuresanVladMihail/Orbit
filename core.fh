@@ -120,6 +120,19 @@ fn OrbitInput(readKey=null) {
     let actions = {};
     let names = [];
     let input = {};
+    # The first sample after an absence records keys already held. Track
+    # individual bindings so an alternate key can still start the action.
+    let baseline = false;
+    let held = {};
+    input.forget = fn() {
+        for (let i=0; i<len(names); i++) {
+            let a = actions[names[i]];
+            a.was = false;
+            a.now = false;
+        }
+        baseline = true;
+        held = {};
+    };
     input.bind = fn(name, keys) {
         if (type(keys) == "string") { keys = [keys]; }
         assert(type(keys) == "array" && len(keys)>0, "Expected a key or array of keys");
@@ -133,9 +146,18 @@ fn OrbitInput(readKey=null) {
             a.was = a.now;
             a.now = false;
             for (let k=0; k<len(a.keys); k=k+1) {
-                if (readKey(a.keys[k])) { a.now = true; break; }
+                let key = a.keys[k];
+                if (baseline) {
+                    if (readKey(key)) { held[key] = true; }
+                } elif (held[key]) {
+                    if (!readKey(key)) { delete(held, key); }
+                } elif (readKey(key)) {
+                    a.now = true;
+                    if (len(held) == 0) { break; }
+                }
             }
         }
+        baseline = false;
     };
     input.down = fn(name) { return actions[name].now; };
     input.pressed = fn(name) {

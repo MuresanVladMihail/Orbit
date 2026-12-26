@@ -1,0 +1,39 @@
+# ============================================================================
+#  OrbitRegistry -- the members of a family, by name and by number.
+#
+#  list: [["id", Constructor], ...]. Each constructor is called once, without
+#  arguments, and gives the one shared object of that member. The registry
+#  writes `id` (the name) and `n` (the place in the list) on it.
+#
+#  THE PLACE IN THE LIST IS THE NUMBER THAT IS SAVED AND SENT. Add new members
+#  at the end. Never sort the list, never remove a line.
+# ============================================================================
+fn OrbitRegistry(family, list) {
+    let r = {"family": family, "kinds": [], "by_id": {}, "count": len(list)};
+    for (let i = 0; i < len(list); i++) {
+        let kind = list[i][1]();
+        assert(type(kind) == "map", family + ": the constructor of " + list[i][0] + " gave no map");
+        assert(r.by_id[list[i][0]] == null, family + ": two members called " + list[i][0]);
+        kind.id = list[i][0];
+        kind.n = i;
+        append(r.kinds, kind);
+        r.by_id[kind.id] = kind;
+    }
+
+    # the member called `id`; stops with its name if there is none
+    r.get = fn(id) {
+        let kind = r.by_id[id];
+        assert(kind != null, family + ": no member called " + id);
+        return kind;
+    };
+
+    # the member with number `n`
+    r.at = fn(n) {
+        assert(n >= 0 && n < r.count, family + ": no member number " + n);
+        return r.kinds[n];
+    };
+
+    # true if there is a member called `id`
+    r.has = fn(id) { return r.by_id[id] != null; };
+    return r;
+}

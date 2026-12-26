@@ -1,0 +1,164 @@
+# util.fh (util.fh) in plain fh: every orbit_* function of
+# the file, with the edges that FH makes tricky (negative numbers, halves,
+# decimals, 1 against 1.0). orbit_fnv lives in random.fh: kit_random tests it.
+include "../../orbit_logic.fh"
+
+fn util_test_near(a, b, what) {
+    assert(math_abs(a - b) < 0.000001, what + ": " + a + ", not " + b);
+}
+
+fn util_test_clamp_lerp_approach() {
+    assert(orbit_clamp(5, 0, 10) == 5 && orbit_clamp(-1, 0, 10) == 0 && orbit_clamp(11, 0, 10) == 10, "clamp");
+    assert(orbit_clamp(0, 0, 10) == 0 && orbit_clamp(10, 0, 10) == 10, "clamp at the edges");
+    assert(orbit_clamp(2.5, 0.5, 1.5) == 1.5 && orbit_clamp(-2.5, -1.0, 1.0) == -1.0, "clamp of decimals");
+
+    util_test_near(orbit_lerp(0, 10, 0.25), 2.5, "lerp a quarter");
+    assert(orbit_lerp(10, 20, 0) == 10 && orbit_lerp(10, 20, 1) == 20, "lerp at 0 and 1");
+    util_test_near(orbit_lerp(10.0, -10.0, 0.5), 0.0, "lerp downwards");
+    util_test_near(orbit_lerp(0.0, 10.0, 1.5), 15.0, "lerp past the end");
+
+    assert(orbit_approach(0, 10, 3) == 3 && orbit_approach(9, 10, 3) == 10, "approach upwards, never past");
+    assert(orbit_approach(10, 0, 3) == 7 && orbit_approach(1, 0, 3) == 0, "approach downwards, never past");
+    assert(orbit_approach(5, 5, 1) == 5 && orbit_approach(5, 6, 0) == 5, "approach at the target, step 0");
+    util_test_near(orbit_approach(-1.0, -2.0, 0.25), -1.25, "approach of decimals");
+}
+
+fn util_test_sign_dist() {
+    assert(orbit_sign(3) == 1 && orbit_sign(-0.5) == -1 && orbit_sign(0) == 0 && orbit_sign(0.0) == 0 &&
+           orbit_sign(0.001) == 1, "sign");
+    assert(orbit_dist2(0, 0, 3, 4) == 25 && orbit_dist2(3, 4, 0, 0) == 25 && orbit_dist2(1, 1, 1, 1) == 0,
+           "dist2");
+    util_test_near(orbit_dist2(-1.5, 0.0, 1.5, 0.0), 9.0, "dist2 of decimals");
+}
+
+fn util_test_floor_round() {
+    # floor: the whole number below, also below 0 (tointeger(-0.5) is 0)
+    let floors = [[2.7, 2], [2.0, 2], [3, 3], [0.0, 0], [0.4, 0], [-0.5, -1], [-2, -2], [-2.0, -2],
+                  [-2.5, -3], [-0.0001, -1], [1000000.9, 1000000]];
+    for (let i = 0; i < len(floors); i++) {
+        let n = orbit_floor(floors[i][0]);
+        assert(n == floors[i][1] && type(n) == "integer", "floor(" + floors[i][0] + ") is " + n);
+    }
+    # round: halves away from zero
+    let rounds = [[2.5, 3], [2.4, 2], [2.6, 3], [-2.5, -3], [-2.4, -2], [-2.6, -3], [0, 0], [0.0, 0],
+                  [-0.5, -1], [0.5, 1], [0.49, 0], [-0.49, 0], [7, 7], [-7, -7]];
+    for (let i = 0; i < len(rounds); i++) {
+        let n = orbit_round(rounds[i][0]);
+        assert(n == rounds[i][1] && type(n) == "integer", "round(" + rounds[i][0] + ") is " + n);
+    }
+    # round5: the nearest 5, halves up, never below 5
+    let fives = [[7, 5], [7.4, 5], [7.5, 10], [12.4, 10], [12.5, 15], [0, 5], [-10, 5], [2.5, 5],
+                 [100, 100], [102.5, 105], [102.4, 100], [5, 5], [1234, 1235]];
+    for (let i = 0; i < len(fives); i++) {
+        let n = orbit_round5(fives[i][0]);
+        assert(n == fives[i][1], "round5(" + fives[i][0] + ") is " + n);
+    }
+}
+
+fn util_test_angles() {
+    # 0 is right, 90 is down, always 0 <= a < 360
+    let angles = [[1, 0, 0.0], [0, 1, 90.0], [-1, 0, 180.0], [0, -1, 270.0], [1, 1, 45.0], [-1, 1, 135.0],
+                  [-1, -1, 225.0], [1, -1, 315.0], [3.0, 0.0, 0.0], [0, 0, 0.0]];
+    for (let i = 0; i < len(angles); i++) {
+        let a = orbit_angle(angles[i][0], angles[i][1]);
+        util_test_near(a, angles[i][2], "angle of " + angles[i][0] + ", " + angles[i][1]);
+    }
+    # a hair above the right side: not 360
+    let hair = orbit_angle(1.0, -0.00000000000000000001);
+    assert(hair >= 0.0 && hair < 360.0, "angle a hair above right is " + hair + ", must be below 360");
+    let rng = OrbitRandom([4]);
+    for (let i = 0; i < 500; i++) {
+        let dx = rng.between(-1000, 1000) / 7.0;
+        let dy = rng.between(-1000, 1000) / 7.0;
+        let a = orbit_angle(dx, dy);
+        assert(a >= 0.0 && a < 360.0, "angle in 0 .. 360: " + a);
+    }
+
+    # turn: the shortest way from a to b, -180 .. 180
+    let turns = [[10, 350, -20], [350, 10, 20], [0, 180, 180], [0, -180, -180], [0, 540, 180],
+                 [0, 720, 0], [90, -270, 0], [0, 190, -170], [0, 1000, -80], [0, -1000, 80],
+                 [45, 45, 0], [10.0, 350.0, -20.0], [0.5, 359.5, -1.0], [359.5, 0.5, 1.0]];
+    for (let i = 0; i < len(turns); i++) {
+        let d = orbit_turn(turns[i][0], turns[i][1]);
+        util_test_near(d, turns[i][2], "turn from " + turns[i][0] + " to " + turns[i][1]);
+    }
+    for (let i = 0; i < 500; i++) {
+        let a = rng.between(-720, 720) + rng.below(100) / 100.0;
+        let b = rng.between(-720, 720) + rng.below(100) / 100.0;
+        let d = orbit_turn(a, b);
+        assert(d >= -180.0 && d <= 180.0, "turn in -180 .. 180: " + d);
+        let back = (a + d - b) % 360;
+        assert(math_abs(back) < 0.0001 || math_abs(math_abs(back) - 360.0) < 0.0001, "a + turn is b");
+    }
+}
+
+fn util_test_text() {
+    assert(orbit_int_text(1234567.0) == "1234567", "int_text of a big decimal: " + orbit_int_text(1234567.0));
+    assert(orbit_int_text(2.5) == "3" && orbit_int_text(-2.5) == "-3" && orbit_int_text(0) == "0" &&
+           orbit_int_text(42) == "42", "int_text rounds");
+
+    let fixed = [[3.14159, 2, "3.14"], [-1.5, 1, "-1.5"], [0.05, 1, "0.1"], [-0.04, 1, "0.0"],
+                 [7, 0, "7"], [7.6, 0, "8"], [12.3, 3, "12.300"], [-0.5, 2, "-0.50"],
+                 [1234567.891, 2, "1234567.89"], [0, 2, "0.00"], [0.001, 3, "0.001"], [9.999, 2, "10.00"],
+                 [-9.999, 2, "-10.00"], [100, 1, "100.0"], [2.5, 0, "3"], [-2.5, 0, "-3"]];
+    for (let i = 0; i < len(fixed); i++) {
+        let t = orbit_fixed(fixed[i][0], fixed[i][1]);
+        assert(t == fixed[i][2], "fixed(" + fixed[i][0] + ", " + fixed[i][1] + ") is " + t);
+    }
+}
+
+fn util_test_keys() {
+    let keys = orbit_keys({"a": 1, "b": 2, "c": 3});
+    assert(len(keys) == 3, "three keys");
+    let found = {"a": 0, "b": 0, "c": 0};
+    for (let i = 0; i < len(keys); i++) { found[keys[i]] = found[keys[i]] + 1; }
+    assert(found.a == 1 && found.b == 1 && found.c == 1 && len(found) == 3, "each key once");
+    assert(len(orbit_keys({})) == 0, "no keys");
+    let big = {};
+    for (let i = 0; i < 100; i++) { big["k" + i] = i; }
+    assert(len(orbit_keys(big)) == 100, "a hundred keys");
+}
+
+fn util_test_same() {
+    let a = {"name": "x", "list": [1, 2.5, "t", null, true], "inner": {"hp": 20, "at": [3, 4]}};
+    let b = {"inner": {"at": [3, 4], "hp": 20}, "list": [1, 2.5, "t", null, true], "name": "x"};
+    assert(orbit_same(a, b) == "", "equal maps in another key order");
+    assert(orbit_same(a, a) == "", "a map and itself");
+    assert(orbit_same([1, 2.0], [1.0, 2]) == "", "1 and 1.0 count as the same");
+    assert(orbit_same(null, null) == "" && orbit_same("t", "t") == "" && orbit_same(true, true) == "",
+           "null, text, true");
+    assert(orbit_same(fn() { return 1; }, fn() { return 2; }) == "", "functions are not compared");
+    assert(orbit_same({"f": fn() {}}, {"f": fn() {}}) == "", "functions in maps are not compared");
+
+    let d = orbit_same({"things": [1, {"hp": 20}]}, {"things": [1, {"hp": 10}]});
+    assert(d == ".things[1].hp: 20 / 10", "the path of a difference: " + d);
+    d = orbit_same([1, 2, 3], [1, 2]);
+    assert(d == ": length 3 / 2", "arrays of other lengths: " + d);
+    d = orbit_same({"a": 1}, {"a": 1, "b": 2});
+    assert(d == ": 1 keys / 2", "maps with other numbers of keys: " + d);
+    d = orbit_same({"a": 1, "b": 2}, {"a": 1, "c": 2});
+    assert(d == ".b: missing on the right", "a key missing on the right: " + d);
+    d = orbit_same({"a": "1"}, {"a": 1});
+    assert(d == ".a: string / number", "text against number: " + d);
+    d = orbit_same(null, 0);
+    assert(d == ": null / number", "null against 0: " + d);
+    d = orbit_same([true], [false]);
+    assert(d == "[0]: true / false", "true against false: " + d);
+    d = orbit_same([[1, [2, 3]]], [[1, [2, 4]]]);
+    assert(d == "[0][1][1]: 3 / 4", "deep in arrays: " + d);
+    d = orbit_same({"m": {}}, {"m": []});
+    assert(d == ".m: map / array", "map against array: " + d);
+    d = orbit_same(1.5, 1, "top");
+    assert(d == "top: 1.5 / 1", "a path to start from: " + d);
+}
+
+fn main() {
+    util_test_clamp_lerp_approach();
+    util_test_sign_dist();
+    util_test_floor_round();
+    util_test_angles();
+    util_test_text();
+    util_test_keys();
+    util_test_same();
+    print("OK\n");
+}

@@ -1,0 +1,70 @@
+# ============================================================================
+#  OrbitEvents -- a list of things that happened, and who wants to hear them.
+#
+#  The writer (a world) only calls emit(): the event is put on the list and
+#  counted. Nobody is called at that moment, so a listener can never change
+#  what the writer is doing. After each tick the reader takes the list with
+#  take() and hands it to its listeners with send(list).
+#
+#    let ev = OrbitEvents(names);           names: the ordered list of all
+#                                           event names; its order is the
+#                                           number on the network (e.no)
+#    ev.on("door_opened", fn(e) { ... });   register once, never in a loop
+#    ev.emit("door_opened", {"door": 2});   adds name and no to the map
+#    let list = ev.take();                  everything since the last take
+#    ev.send(list);                         calls the listeners, in order
+#    ev.count("door_opened")                how often since the start
+#
+#  An unknown name stops the program: a new event is a line in the list.
+# ============================================================================
+fn OrbitEvents(names) {
+    let ev = {"names": names, "log": [], "total": 0};
+    let number_of = {};
+    let listeners = [];
+    let counts = [];
+    for (let i = 0; i < len(names); i++) {
+        assert(number_of[names[i]] == null, "events: two events called " + names[i]);
+        number_of[names[i]] = i;
+        append(listeners, []);
+        append(counts, 0);
+    }
+
+    ev.number = fn(name) {
+        let no = number_of[name];
+        assert(no != null, "events: no event called " + name);
+        return no;
+    };
+
+    ev.on = fn(name, f) {
+        append(listeners[ev.number(name)], f);
+    };
+
+    ev.emit = fn(name, data) {
+        let no = number_of[name];
+        assert(no != null, "events: no event called " + name);
+        data.name = name;
+        data.no = no;
+        counts[no] = counts[no] + 1;
+        ev.total = ev.total + 1;
+        append(ev.log, data);
+        return data;
+    };
+
+    # everything since the last take; the caller owns the array
+    ev.take = fn() {
+        let list = ev.log;
+        ev.log = [];
+        return list;
+    };
+
+    ev.send = fn(list) {
+        for (let i = 0; i < len(list); i++) {
+            let e = list[i];
+            let who = listeners[e.no];
+            for (let k = 0; k < len(who); k++) { who[k](e); }
+        }
+    };
+
+    ev.count = fn(name) { return counts[ev.number(name)]; };
+    return ev;
+}

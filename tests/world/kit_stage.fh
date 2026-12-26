@@ -1,0 +1,187 @@
+# OrbitStage (stage.fh) in plain fh: it uses no engine call.
+# The order of every enter / leave / on_hidden / on_shown / update / draw is
+# written into one log and compared.
+include "../../stage.fh"
+
+# A scene that writes what happens to it into `log`. `script` (may be null):
+# {"update": fn(stage), "draw": fn(stage), "enter": fn(stage)} run inside the
+# scene's own function of that name.
+fn stage_test_scene(name, log, stage, script, see_through) {
+    let s = {"name": name, "see_through": see_through};
+    let run = fn(part) {
+        if (script != null && script[part] != null) { script[part](stage); }
+    };
+    s.enter = fn(data) {
+        let text = name + ".enter";
+        if (data != null) { text = text + "(" + data + ")"; }
+        append(log, text);
+        run("enter");
+        append(log, name + ".enter end");
+    };
+    s.leave = fn() { append(log, name + ".leave"); };
+    s.on_hidden = fn() { append(log, name + ".hidden"); };
+    s.on_shown = fn() { append(log, name + ".shown"); };
+    s.update = fn(dt) {
+        append(log, name + ".update");
+        run("update");
+        append(log, name + ".update end");
+    };
+    s.draw = fn() {
+        append(log, name + ".draw");
+        run("draw");
+    };
+    return s;
+}
+
+fn stage_test_expect(log, wanted, what) {
+    let got = "";
+    for (let i = 0; i < len(log); i++) { got = got + log[i] + " "; }
+    let want = "";
+    for (let i = 0; i < len(wanted); i++) { want = want + wanted[i] + " "; }
+    assert(got == want, what + "\n  got:    " + got + "\n  wanted: " + want);
+    reset(log);
+}
+
+fn stage_test_plain() {
+    let log = [];
+    let stage = OrbitStage();
+    assert(stage.top() == null && stage.depth() == 0, "an empty stage");
+    stage.update(0.1);
+    stage.draw();
+    stage.pop();
+    let a = stage_test_scene("a", log, stage, null, false);
+    let b = stage_test_scene("b", log, stage, null, false);
+    let c = stage_test_scene("c", log, stage, null, true);
+    stage.push(a, "hello");
+    stage_test_expect(log, ["a.enter(hello)", "a.enter end"], "push on an empty stage");
+    stage.push(b);
+    stage_test_expect(log, ["a.hidden", "b.enter", "b.enter end"], "push over a scene");
+    assert(stage.top() == b && stage.depth() == 2, "top and depth after two pushes");
+    stage.update(0.1);
+    stage.draw();
+    stage_test_expect(log, ["b.update", "b.update end", "b.draw"], "only the top is played; b hides a");
+    stage.push(c);
+    reset(log);
+    stage.draw();
+    stage_test_expect(log, ["b.draw", "c.draw"], "a see-through scene shows the one below, not more");
+    stage.pop();
+    stage_test_expect(log, ["c.leave", "b.shown"], "pop");
+    stage.replace(c, 7);
+    stage_test_expect(log, ["b.leave", "c.enter(7)", "c.enter end"], "replace");
+    assert(stage.top() == c && stage.depth() == 2, "replace keeps the depth");
+    stage.draw();
+    stage_test_expect(log, ["a.draw", "c.draw"], "see-through over the lowest scene");
+    stage.pop();
+    stage.pop();
+    stage.pop();
+    stage_test_expect(log, ["c.leave", "a.shown", "a.leave"], "pop until empty, and once more");
+    assert(stage.top() == null && stage.depth() == 0, "empty again");
+    stage.replace(a);
+    stage_test_expect(log, ["a.enter", "a.enter end"], "replace on an empty stage pushes");
+}
+
+# a scene without any function, and one with only draw
+fn stage_test_bare() {
+    let stage = OrbitStage();
+    let log = [];
+    let bare = {};
+    let only_draw = {"see_through": true};
+    only_draw.draw = fn() { append(log, "only.draw"); };
+    stage.push(bare, 1);
+    stage.push(only_draw);
+    stage.update(0.1);
+    stage.draw();
+    stage.pop();
+    stage.pop();
+    stage_test_expect(log, ["only.draw"], "scenes may leave every function out");
+}
+
+fn stage_test_swap(stage_log, to_scene) {
+    return fn(stage) {
+        stage.replace(to_scene, "x");
+        append(stage_log, "asked");
+    };
+}
+
+fn stage_test_two(stage_log, first, second) {
+    return fn(stage) {
+        stage.push(first);
+        stage.pop();
+        stage.push(second, 2);
+        append(stage_log, "asked 3");
+    };
+}
+
+fn stage_test_pop(stage_log) {
+    return fn(stage) {
+        stage.pop();
+        append(stage_log, "asked pop");
+    };
+}
+
+fn stage_test_deferred() {
+    let log = [];
+    let stage = OrbitStage();
+    let b = stage_test_scene("b", log, stage, null, false);
+    let c = stage_test_scene("c", log, stage, null, false);
+
+    # replace from inside update: the scene finishes its update first
+    let a = stage_test_scene("a", log, stage, {"update": stage_test_swap(log, b)}, false);
+    stage.push(a);
+    reset(log);
+    stage.update(0.1);
+    stage_test_expect(log, ["a.update", "asked", "a.update end", "a.leave", "b.enter(x)", "b.enter end"],
+                      "replace inside update waits for the end of update");
+    assert(stage.top() == b && stage.depth() == 1, "b is on top afterwards");
+
+    # three changes from inside update, in the order they were asked
+    let d = stage_test_scene("d", log, stage, {"update": stage_test_two(log, b, c)}, false);
+    stage.replace(d);
+    reset(log);
+    stage.update(0.1);
+    stage_test_expect(log, ["d.update", "asked 3", "d.update end",
+                            "d.hidden", "b.enter", "b.enter end",
+                            "b.leave", "d.shown",
+                            "d.hidden", "c.enter(2)", "c.enter end"],
+                      "push, pop, push inside update happen afterwards, in order");
+    assert(stage.top() == c && stage.depth() == 2, "c over d");
+
+    # pop from inside draw: every scene is still drawn
+    let e = stage_test_scene("e", log, stage, {"draw": stage_test_pop(log)}, true);
+    stage.push(e);
+    reset(log);
+    stage.draw();
+    stage_test_expect(log, ["c.draw", "e.draw", "asked pop", "e.leave", "c.shown"],
+                      "pop inside draw waits for the end of draw");
+
+    # a change from inside enter waits for the end of enter
+    let f = stage_test_scene("f", log, stage, {"enter": stage_test_swap(log, b)}, false);
+    stage.push(f);
+    stage_test_expect(log, ["c.hidden", "f.enter", "asked", "f.enter end", "f.leave", "b.enter(x)", "b.enter end"],
+                      "replace inside enter waits for the end of enter");
+    assert(stage.top() == b && stage.depth() == 3, "b replaced f");
+}
+
+fn stage_test_fail(stage) { assert(false, "this update fails on purpose"); }
+
+# a scene function that stops with an error must not block the stage
+fn stage_test_error() {
+    let log = [];
+    let stage = OrbitStage();
+    let bad = stage_test_scene("bad", log, stage, {"update": stage_test_fail}, false);
+    let good = stage_test_scene("good", log, stage, null, false);
+    stage.push(bad);
+    let r = pcall(stage.update, 0.1);
+    assert(!r.ok, "the error reaches the caller");
+    stage.replace(good);
+    stage.update(0.1);
+    assert(stage.top() == good && stage.depth() == 1, "the stage goes on after an error");
+}
+
+fn main() {
+    stage_test_plain();
+    stage_test_bare();
+    stage_test_deferred();
+    stage_test_error();
+    print("OK\n");
+}

@@ -1,0 +1,189 @@
+# ============================================================================
+#  OrbitStore -- JSON files with a version number, written safely.
+#
+#  Pass a platform with a save_dir() method.
+#
+#    let store = OrbitStore(platform);       files live in platform.save_dir()
+#    store.write(file, version, map) -> true or false
+#          writes {"version": n, "data": map} to "<file>.new", closes it,
+#          renames the old file to "<file>.old", renames ".new" to the name.
+#          Never stops the game: a failure gives false and store.error says why.
+#    store.read(file, version, steps) -> map or null
+#          reads the file; if it is missing or broken, "<file>.old"; then null.
+#          All inside pcall. A file of an older version goes through
+#          steps[n] (a function old data -> new data, one per version step,
+#          steps[0] takes version 1 to 2 ...). A file of a NEWER version is
+#          not touched: null, and store.error is "newer".
+#          When the data came from "<file>.old", store.error is "old" (the
+#          player is told) and one line is printed. No file at all: null and
+#          store.error stays "".
+#    store.used(file)   the file was used up: rename it to "<file>.old"
+#                       (consume a single-use save after reading it)
+#    store.has(file) -> bool    the file itself is there ("<file>.old" does
+#                       not count: after used() the answer is false)
+#    store.read_text(path) -> text or null      a plain file of the game
+#                       folder (data/x.json); no version, no fallback
+#    store.read_json(path) -> value or null     the same, parsed
+#    store.write_text(path, text) -> true or false   a plain file anywhere
+#                       (a recording, a bug report): the path as it is given,
+#                       relative to the folder the game was started in; no
+#                       version, no ".old"
+#    store.error        "" or what went wrong the last time
+# ============================================================================
+fn OrbitStore(platform) {
+    let store = {"error": ""};
+
+    # --- private: plain files; these may stop with an error, the public
+    #     functions below run them inside pcall ---
+
+    let folder = fn() {
+        let dir = platform.save_dir();
+        if (type(dir) != "string") { return ""; }
+        return dir;
+    };
+
+    let is_file = fn(path) { return io_filetype(path) == "file"; };
+
+    let read_file = fn(path) {
+        let f = io_open(path, "r");
+        let text = io_read(f);
+        io_close(f);
+        return text;
+    };
+
+    let write_file = fn(path, text) {
+        let f = io_open(path, "w");
+        let written = pcall(io_write, f, text);
+        let closed = io_close(f);
+        assert(written.ok, "cannot write " + path);
+        assert(closed == true, "cannot close " + path);
+    };
+
+    # `path` becomes `path`.old; an older ".old" goes first (a rename over an
+    # existing file fails on Windows)
+    let keep_old = fn(path) {
+        let old = path + ".old";
+        if (is_file(old)) { io_remove(old); }
+        assert(io_rename(path, old) == true, "cannot rename " + path + " to .old");
+    };
+
+    let is_number = fn(v) { return type(v) == "integer" || type(v) == "number"; };
+
+    # One file as {"state": "ok" | "missing" | "broken" | "newer", "data", "why"}
+    let load = fn(path, version, steps) {
+        if (!is_file(path)) { return {"state": "missing", "data": null, "why": "no file"}; }
+        let text = pcall(read_file, path);
+        if (!text.ok) { return {"state": "broken", "data": null, "why": "cannot read"}; }
+        let parsed = pcall(json_parse, text.value);
+        if (!parsed.ok || type(parsed.value) != "map") {
+            return {"state": "broken", "data": null, "why": "not JSON"};
+        }
+        let v = parsed.value.version;
+        let data = parsed.value.data;
+        if (!is_number(v) || v < 1 || type(data) != "map") {
+            return {"state": "broken", "data": null, "why": "no version or no data"};
+        }
+        if (v > version) { return {"state": "newer", "data": null, "why": "newer"}; }
+        for (let n = tointeger(v); n < version; n++) {
+            let step = null;
+            if (steps != null && n - 1 < len(steps)) { step = steps[n - 1]; }
+            if (step == null) {
+                return {"state": "broken", "data": null, "why": "no step from version " + n};
+            }
+            let stepped = pcall(step, data);
+            if (!stepped.ok || type(stepped.value) != "map") {
+                return {"state": "broken", "data": null, "why": "the step from version " + n + " failed"};
+            }
+            data = stepped.value;
+        }
+        return {"state": "ok", "data": data, "why": ""};
+    };
+
+    let write_safely = fn(file, version, map) {
+        let path = folder() + file;
+        write_file(path + ".new", json_stringify({"version": version, "data": map}));
+        if (is_file(path)) { keep_old(path); }
+        assert(io_rename(path + ".new", path) == true, "cannot rename " + path + ".new");
+        return true;
+    };
+
+    let read_safely = fn(file, version, steps) {
+        let path = folder() + file;
+        let first = load(path, version, steps);
+        if (first.state == "ok") { return first.data; }
+        let second = first;
+        if (first.state != "newer") { second = load(path + ".old", version, steps); }
+        if (second.state == "newer") {
+            store.error = "newer";
+            return null;
+        }
+        if (second.state == "ok") {
+            store.error = "old";
+            print("[store] " + file + ": " + first.why + "; the .old file is used\n");
+            return second.data;
+        }
+        if (first.state == "broken") { store.error = first.why; }
+        elif (second.state == "broken") { store.error = ".old: " + second.why; }
+        return null;
+    };
+
+    let use_up = fn(file) {
+        let path = folder() + file;
+        if (is_file(path)) { keep_old(path); }
+        return true;
+    };
+
+    let has_file = fn(file) { return is_file(folder() + file); };
+
+    let write_plain = fn(path, text) {
+        write_file(path, text);
+        return true;
+    };
+
+    # runs one of the private functions; an error becomes store.error
+    let guarded = fn(result, otherwise) {
+        if (result.ok) { return result.value; }
+        store.error = "" + result.error;
+        return otherwise;
+    };
+
+    # --- public ---
+
+    store.write = fn(file, version, map) {
+        store.error = "";
+        return guarded(pcall(write_safely, file, version, map), false);
+    };
+
+    store.read = fn(file, version, steps=null) {
+        store.error = "";
+        return guarded(pcall(read_safely, file, version, steps), null);
+    };
+
+    store.used = fn(file) {
+        store.error = "";
+        guarded(pcall(use_up, file), false);
+    };
+
+    store.has = fn(file) {
+        let there = pcall(has_file, file);
+        return there.ok && there.value == true;
+    };
+
+    store.read_text = fn(path) {
+        store.error = "";
+        return guarded(pcall(read_file, path), null);
+    };
+
+    store.read_json = fn(path) {
+        store.error = "";
+        let text = guarded(pcall(read_file, path), null);
+        if (text == null) { return null; }
+        return guarded(pcall(json_parse, text), null);
+    };
+
+    store.write_text = fn(path, text) {
+        store.error = "";
+        return guarded(pcall(write_plain, path, text), false);
+    };
+    return store;
+}

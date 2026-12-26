@@ -1,0 +1,22 @@
+include "../../orbit_2d.fh"
+include "paint.fh"
+include "pulse.fh"
+
+let pulse = null;
+
+fn love_load() {
+    pulse = Pulse();
+    return pulse;
+}
+
+fn love_update(dt, game) { game.update(dt); }
+fn love_draw(game) { game.draw(); }
+fn love_quit() { if (pulse != null) { pulse.save(); } }
+fn love_focus(on) { if (pulse != null) { pulse.away.focus(on); } }
+fn love_visible(on) { if (pulse != null) { pulse.away.visible(on); } }
+fn love_touchpressed(t) { if (pulse.away.accepts_input()) { pulse.touch.touch_pressed(t); } }
+fn love_touchmoved(t) { pulse.touch.touch_moved(t); }
+fn love_touchreleased(t) { pulse.touch.touch_released(t); }
+fn love_mousepressed(m) { if (pulse.away.accepts_input()) { pulse.touch.mouse_pressed(m); } }
+fn love_mousereleased(m) { pulse.touch.mouse_released(m); }
+fn main() {}

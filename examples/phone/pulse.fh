@@ -1,0 +1,85 @@
+# Keys, a virtual stick and one button. Pause policy belongs to this game.
+fn pulse_number(v) { return type(v) == "integer" || type(v) == "number"; }
+
+fn Pulse(test=false) {
+    let platform = OrbitPlatform("desktop");
+    if (orbit_platform_name() == "phone") { platform = OrbitPhone(); }
+    elif (orbit_env_on("ORBIT_PREVIEW")) { platform = OrbitPhonePreview(); }
+    let touch = OrbitTouch(platform);
+    let left = fn(a) { return [a[0], a[1], a[2] / 2, a[3]]; };
+    let home = fn(a) { return [a[0] + 74, a[1] + a[3] - 72]; };
+    let right = fn(a) { return [a[0] + a[2] - 72, a[1] + a[3] - 72]; };
+    let stick = OrbitStick("move", {"zone": left, "center": home}, pulse_stick);
+    let button = OrbitTouchButton("pulse", {"center": right, "size": 64}, pulse_button);
+    touch.add(stick);
+    touch.add(button);
+    let input = OrbitInput(touch.read_key);
+    input.bind("left", ["a", "left"]).bind("right", ["d", "right"]);
+    input.bind("up", ["w", "up"]).bind("down", ["s", "down"]);
+    input.bind("pulse", ["space", "touch:pulse"]).bind("quit", "escape");
+
+    let row = {"files": ["ping.wav"], "level": 0.6, "voices": 3, "priority": 3, "pitch": [1.0, 1.0]};
+    let sound = OrbitSound({"master": 0.7, "sounds": {"ping": row}}, "./");
+    let game = {"touch": touch, "stick": stick, "button": button, "platform": platform,
+                "x": 0.5, "y": 0.5, "age": 1.0, "paused": false, "restored": false,
+                "text": pulse_text(),
+                "actor": OrbitRect(0, 0, 26, 26, [93, 246, 202])};
+
+    # Save fractions of the safe rectangle so rotation and resizing are harmless.
+    let folder = platform.save_dir("OrbitPulse");
+    let store = OrbitStore(platform);
+    let dirty = false;
+    let moving = false;
+    if (folder != "") {
+        let saved = store.read("position.json", 1);
+        if (saved != null && pulse_number(saved.x) && pulse_number(saved.y)) {
+            game.restored = true;
+            game.x = orbit_clamp(saved.x, 0.0, 1.0);
+            game.y = orbit_clamp(saved.y, 0.0, 1.0);
+        }
+    }
+    game.save = fn() {
+        if (dirty && folder != "" && store.error != "newer") {
+            dirty = !store.write("position.json", 1, {"x": game.x, "y": game.y});
+        }
+    };
+    game.away = OrbitAway(fn(why) {
+        game.paused = true;
+        touch.cancel_all();
+        input.forget();
+        sound.mute(true);
+        game.save();
+    }, fn() { input.forget(); }, {"has_window": platform.has_window(), "test": test});
+
+    game.update = fn(dt, fingers=null) {
+        game.away.update(dt);
+        if (game.away.away) { return; }
+        touch.update(fingers);
+        input.update();
+        if (orbit_platform_name() == "desktop" && input.pressed("quit")) { game.save(); love.event.quit(); }
+        if (game.paused) {
+            if (game.away.accepts_input() && input.pressed("pulse")) {
+                game.paused = false;
+                sound.mute(false);
+            }
+            return;
+        }
+        let dx = input.axis("left", "right") + stick.axis_x;
+        let dy = input.axis("up", "down") + stick.axis_y;
+        let step = 0.52 * math_min(dt, 0.05) / math_max(1.0, math_sqrt(dx*dx + dy*dy));
+        let area = platform.safe_area();
+        game.x = orbit_clamp(game.x + step * dx * area[3] / math_max(1, area[2]), 0.0, 1.0);
+        game.y = orbit_clamp(game.y + step * dy, 0.0, 1.0);
+        if (dx != 0 || dy != 0) { dirty = true; moving = true; }
+        elif (moving) { moving = false; game.save(); }
+        game.age = game.age + dt;
+        if (input.pressed("pulse")) {
+            game.age = 0.0;
+            sound.play("ping");
+            game.save();
+        }
+        sound.update(dt);
+    };
+    game.draw = fn() { pulse_draw(game); };
+    return game;
+}

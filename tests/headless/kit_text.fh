@@ -1,0 +1,266 @@
+# OrbitText (text.fh) with the stand-in engine of love.fh
+# and the fonts of .engine/fixtures/atlas.json: width, height, wrap (line breaks of
+# the text itself, words longer than a line, letters outside ASCII), plain(),
+# unknown letters drawn as "?", places and alignment of draw(), flush().
+#
+# The source stays ASCII: letters outside it are made with orbit_text_letter.
+include "love.fh"
+include "../../orbit_2d.fh"
+
+# The stand-in's batch functions, replaced by ones that write down (before
+# OrbitText() is made: it takes them then).
+fn text_test_spy() {
+    let spy = {"adds": [], "colors": [], "draws": [], "clears": 0, "batches": 0, "color": null};
+    love.graphics.batch.add = fn(batch, q, x=0, y=0, r=0, sx=1, sy=1, ox=0, oy=0) {
+        append(spy.adds, {"batch": batch, "q": q, "x": x, "y": y, "color": spy.color});
+    };
+    love.graphics.batch.setColor = fn(batch, r=null, g=null, b=null, a=null) {
+        append(spy.colors, [r, g, b, a]);
+        spy.color = [r, g, b, a];
+    };
+    love.graphics.batch.clear = fn(batch) { spy.clears = spy.clears + 1; };
+    let make = love.graphics.newSpriteBatch;
+    love.graphics.newSpriteBatch = fn(image, size=1000) {
+        spy.batches = spy.batches + 1;
+        return make(image, size);
+    };
+    love.graphics.draw = fn(what, x=0, y=0) { append(spy.draws, [what, x, y]); };
+    spy.forget = fn() {
+        spy.adds = [];
+        spy.colors = [];
+        spy.draws = [];
+        spy.clears = 0;
+    };
+    return spy;
+}
+
+fn text_test_letters(codes) {
+    let out = "";
+    for (let i = 0; i < len(codes); i++) {
+        if (type(codes[i]) == "string") { out = out + codes[i]; } else { out = out + orbit_text_letter(codes[i]); }
+    }
+    return out;
+}
+
+fn text_test_is(got, want, what) {
+    assert(orbit_same(got, want) == "", what + ": " + json_stringify(got) + ", not " + json_stringify(want));
+}
+
+# the letters of a string that are not space or line break, in order
+fn text_test_ink(text, s) {
+    let out = "";
+    for (let i = 0; i < len(s); i++) {
+        let ch = string_substr(s, i, 1);
+        if (ch != " " && ch != "\n") { out = out + ch; }
+    }
+    return out;
+}
+
+fn text_test_sizes(text) {
+    let e_acute = orbit_text_letter(233);
+    text_test_is(text.width("Hello"), 30, "width of Hello");
+    text_test_is(text.width("Hello", "font_big"), 45, "width in the big font");
+    text_test_is(text.width("ab\nabcd\nabc"), 24, "the longest line");
+    text_test_is(text.width(""), 0, "width of nothing");
+    text_test_is(text.width("a b"), 18, "a space is a letter wide");
+    text_test_is(text.width(e_acute), 6, "a letter outside ASCII is one letter");
+    text_test_is(text.width("na" + orbit_text_letter(239) + "ve"), 30, "naive with two dots");
+    text_test_is(text.width(text_test_letters([26085, 26412])), 12, "two letters of three bytes");
+    text_test_is(text.width("a\tb"), 18, "a tab is one unknown letter");
+
+    text_test_is(text.height("a"), 9, "one line");
+    text_test_is(text.height(""), 9, "no text is one line");
+    text_test_is(text.height("a\nb"), 20, "two lines: line_h + cell_h");
+    text_test_is(text.height("a\nb\nc", "font_big"), 46, "three big lines");
+    text_test_is(text.height("a\n"), 20, "a line break at the end makes a line");
+}
+
+fn text_test_wrap(text) {
+    let small = "font_small";
+    # 60 px: 10 letters
+    text_test_is(text.wrap("the quick brown fox", small, 60), "the quick\nbrown fox", "two lines");
+    text_test_is(text.wrap("short", small, 60), "short", "fits");
+    text_test_is(text.wrap("", small, 60), "", "nothing");
+    text_test_is(text.wrap("abcdefghij", small, 60), "abcdefghij", "exactly one line");
+    text_test_is(text.wrap("abcdefghij klm", small, 60), "abcdefghij\nklm", "a space right after a full line");
+    # 30 px: 5 letters; line breaks of the text itself are kept
+    text_test_is(text.wrap("ab\ncd ef gh", small, 30), "ab\ncd ef\ngh", "a line break of the text");
+    text_test_is(text.wrap("abcde\nabcde", small, 30), "abcde\nabcde", "full lines with a break");
+    text_test_is(text.wrap("\n\nab", small, 30), "\n\nab", "empty lines stay");
+    # words longer than a line are cut
+    text_test_is(text.wrap("abcdefghijkl", small, 30), "abcde\nfghij\nkl", "one long word");
+    text_test_is(text.wrap("ab cdefghijk", small, 30), "ab\ncdefg\nhijk", "a long word after a short one");
+    text_test_is(text.wrap("abc", small, 2), "a\nb\nc", "below one letter: one letter per line");
+    text_test_is(text.wrap("abc", small, 0), "a\nb\nc", "width 0: one letter per line");
+    # letters outside ASCII count as one
+    let e = orbit_text_letter(233);
+    let three = e + e + e;
+    text_test_is(text.wrap(three + " " + three, small, 18), three + "\n" + three, "three letters of two bytes");
+    text_test_is(text.wrap(three + three, small, 18), three + "\n" + three, "a long word of two-byte letters");
+    # the big font: 9 px a letter
+    text_test_is(text.wrap("ab cd", "font_big", 18), "ab\ncd", "the big font");
+
+    # many texts by chance: no line too wide, no letter lost or moved
+    let rng = OrbitRandom([21]);
+    let pieces = ["a", "be", "cat", "dove", "eagle", "falcon", "gazelles", "hippopotamus", e + "t" + e,
+                  "x\ny", "q"];
+    for (let round = 0; round < 300; round++) {
+        let s = "";
+        let words = rng.between(1, 12);
+        for (let k = 0; k < words; k++) {
+            if (k > 0) { s = s + " "; }
+            s = s + rng.pick(pieces);
+        }
+        let width = rng.between(6, 80);
+        let most = math_max(1, tointeger(width / 6));
+        let out = text.wrap(s, small, width);
+        assert(text_test_ink(text, out) == text_test_ink(text, s), "wrap keeps every letter: " + json_stringify(s));
+        let lines = string_split(out, "\n");
+        for (let k = 0; k < len(lines); k++) {
+            assert(text.width(lines[k]) <= most * 6, "a line of " + json_stringify(lines[k]) + " at width " + width);
+        }
+        # what was a line break stays one: the wrapped text has at least as many
+        assert(len(lines) >= len(string_split(s, "\n")), "line breaks of the text stay");
+    }
+}
+
+fn text_test_plain(text) {
+    text_test_is(text.plain("Ana has 3 apples!"), "Ana has 3 apples!", "plain ASCII stays");
+    text_test_is(text.plain(""), "", "nothing stays nothing");
+    text_test_is(text.plain(text_test_letters(["Jos", 233])), "Jose", "e acute");
+    text_test_is(text.plain(text_test_letters([198, "r", 248])), "Aro", "AE and o slash");
+    text_test_is(text.plain(text_test_letters([321, 243, "d", 378])), "Lodz", "letters of Latin Extended-A");
+    text_test_is(text.plain(text_test_letters(["Stra", 223, "e"])), "Strase", "sharp s");
+    text_test_is(text.plain(text_test_letters([536, 539])), "St", "S and t with a comma below");
+    text_test_is(text.plain(text_test_letters([8216, "x", 8217, " ", 8220, "y", 8221])), "'x' \"y\"",
+                 "curly quotes");
+    text_test_is(text.plain(text_test_letters(["a", 8212, "b", 8211, "c"])), "a-b-c", "dashes");
+    text_test_is(text.plain(text_test_letters(["a", 160, "b"])), "a b", "a space that does not break");
+    # letters without a plain one, and what is no letter at all
+    text_test_is(text.plain(text_test_letters([26085, 26412])), "??", "letters of three bytes");
+    text_test_is(text.plain(text_test_letters(["a", 215, "b"])), "axb", "a times sign is x");
+    text_test_is(text.plain(text_test_letters(["a", 247, "b"])), "a?b", "a division sign has no plain letter");
+    text_test_is(text.plain(text_test_letters(["a", 8364, "b"])), "a?b", "nor the euro sign");
+    text_test_is(text.plain("a\tb\nc"), "a?b?c", "control letters");
+    let tail = string_substr(orbit_text_letter(233), 1, 1);
+    text_test_is(text.plain("a" + tail + "b"), "a?b", "a stray later byte");
+    let emoji = json_parse("\"\\ud83d\\ude00\"");
+    text_test_is(text.plain("a" + emoji + "b"), "a?b", "a letter of four bytes");
+    text_test_is(text.plain(text_test_letters([233, 233, 26085, 233])), "ee?e", "letters side by side");
+    assert(text.width(text.plain(text_test_letters([26085, "x"]))) == 12, "plain() keeps the letter count");
+}
+
+fn text_test_draw(text, atlas, spy) {
+    let q = fn(code) { return atlas.frame("font_small/c" + code).q; };
+    spy.forget();
+    text.draw("AB C", 10.7, 20.2);
+    assert(len(spy.adds) == 3, "three letters, a space is nothing: " + len(spy.adds));
+    let a = spy.adds;
+    assert(a[0].q == q(65) && a[1].q == q(66) && a[2].q == q(67), "the quads of A, B, C");
+    assert(a[0].x == 10 && a[1].x == 16 && a[2].x == 28 && a[0].y == 20 && a[2].y == 20,
+           "whole pixels from the top-left, one cell per letter");
+    text_test_is(a[0].color, [1.0, 1.0, 1.0, 1.0], "white without a colour");
+
+    # line breaks, colour
+    spy.forget();
+    text.draw("ab\ncd", 0, 0, "font_small", [255, 0, 51]);
+    assert(len(spy.adds) == 4 && spy.adds[2].x == 0 && spy.adds[2].y == 11 && spy.adds[3].x == 6,
+           "the second line starts at x, line_h lower");
+    let c = spy.adds[0].color;
+    assert(c[0] == 1.0 && c[1] == 0.0 && math_abs(c[2] - 0.2) < 0.000001 && c[3] == 1.0, "colour 0 .. 255 as 0 .. 1");
+    spy.forget();
+    text.draw("x", 0, 0, "font_small", [0, 0, 0, 51]);
+    assert(math_abs(spy.adds[0].color[3] - 0.2) < 0.000001, "the alpha of a colour");
+
+    # alignment inside a width, each line for itself
+    spy.forget();
+    text.draw("ab\nabcd", 10, 0, "font_small", null, "center", 60);
+    assert(spy.adds[0].x == 10 + 24 && spy.adds[2].x == 10 + 18, "centred: " + spy.adds[0].x + ", " + spy.adds[2].x);
+    spy.forget();
+    text.draw("ab\nabcd", 10, 0, "font_small", null, "right", 60);
+    assert(spy.adds[0].x == 10 + 48 && spy.adds[2].x == 10 + 36 && spy.adds[5].x == 64, "right: ends at x + width");
+    spy.forget();
+    text.draw("abc", 100, 0, "font_small", null, "center", 0);
+    assert(spy.adds[0].x == 91, "centred on x with width 0: " + spy.adds[0].x);
+    spy.forget();
+    text.draw("ab", 100, 0, "font_small", null, "right");
+    assert(spy.adds[0].x == 88 && spy.adds[1].x == 94, "right with width 0 ends at x");
+    spy.forget();
+    text.draw("ab", 0, 0, "font_big");
+    assert(spy.adds[0].q == atlas.frame("font_big/c97").q && spy.adds[1].x == 9, "the big font");
+
+    # unknown letters are drawn as "?", a letter outside ASCII as one
+    spy.forget();
+    text.draw("a\tb" + orbit_text_letter(233) + "c", 0, 0);
+    assert(len(spy.adds) == 5, "five letters: " + len(spy.adds));
+    assert(spy.adds[1].q == q(63) && spy.adds[3].q == q(63), "the tab and the e acute are ?");
+    assert(spy.adds[2].x == 12 && spy.adds[4].x == 24, "each counts as one cell");
+    spy.forget();
+    text.draw(text_test_letters([26085, "!"]), 0, 0);
+    assert(len(spy.adds) == 2 && spy.adds[0].q == q(63) && spy.adds[1].q == q(33), "three bytes: one ?");
+
+    # nothing to draw
+    spy.forget();
+    text.draw("", 0, 0);
+    text.draw("   ", 0, 0);
+    assert(len(spy.adds) == 0, "no letters, no sprites");
+
+    # wrong font or align
+    let bad = pcall(text.draw, "x", 0, 0, "font_none");
+    assert(!bad.ok && string_find("" + bad.error, "text: no font called font_none") >= 0, "an unknown font");
+    bad = pcall(text.draw, "x", 0, 0, "font_small", null, "middle");
+    assert(!bad.ok && string_find("" + bad.error, "text: no align called middle") >= 0, "an unknown align");
+    bad = pcall(text.width, "x", "font_none");
+    assert(!bad.ok, "width of an unknown font");
+}
+
+fn text_test_flush(text, spy) {
+    text.flush();
+    spy.forget();
+    text.flush();
+    assert(len(spy.draws) == 0, "nothing collected: nothing drawn");
+
+    text.draw("abc", 0, 0);
+    text.draw("de", 0, 20);
+    assert(len(spy.draws) == 0, "draw() only collects");
+    text.flush();
+    assert(len(spy.draws) == 1 && spy.draws[0][1] == 0 && spy.draws[0][2] == 0, "one engine call at 0, 0");
+    assert(spy.clears == 1, "the batch is emptied after drawing");
+    text_test_is(spy.colors[len(spy.colors) - 1], [null, null, null, null], "the batch gets back its colour");
+    spy.forget();
+    text.flush();
+    assert(len(spy.draws) == 0, "a second flush draws nothing");
+
+    # more letters than a batch holds: another batch, nothing lost
+    let size = orbit_text_spec().batch;
+    let made = spy.batches;
+    let line = "";
+    for (let i = 0; i < 100; i++) { line = line + "x"; }
+    let total = 0;
+    spy.forget();
+    while (total < size + 300) {
+        text.draw(line, 0, 0);
+        total = total + 100;
+    }
+    assert(len(spy.adds) == total, "every letter added: " + len(spy.adds));
+    assert(spy.batches == made + 1, "one more batch");
+    assert(spy.adds[size - 1].batch != spy.adds[size].batch, "the next letter goes into the next batch");
+    text.flush();
+    assert(len(spy.draws) == 2 && spy.draws[0][0] != spy.draws[1][0], "two batches drawn");
+    spy.forget();
+    text.draw(line, 0, 0);
+    text.flush();
+    assert(len(spy.draws) == 1 && spy.batches == made + 1, "the batches are used again, none made");
+}
+
+fn main() {
+    let spy = text_test_spy();
+    let atlas = OrbitAtlas(".engine/fixtures/atlas.json");
+    let text = OrbitText(atlas);
+    text_test_sizes(text);
+    text_test_wrap(text);
+    text_test_plain(text);
+    text_test_draw(text, atlas, spy);
+    text_test_flush(text, spy);
+    print("OK\n");
+}

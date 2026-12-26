@@ -1,0 +1,164 @@
+# ============================================================================
+#  OrbitField -- one flow field: from every tile, the next step towards the
+#  nearest source. Filled a slice per tick, read from a finished copy.
+#
+#  Run a flood from all sources at once, four directions, up to
+#  `limit` steps. It is filled in slices into a second copy; swap() makes that
+#  copy the one that dir() reads. So readers never see a half-filled field.
+#
+#    let f = OrbitField(grid, mask)   tiles with (bits & mask) != 0 are walls
+#    f.start(tiles)          begin a new flood; tiles: array of tile indexes
+#                            (ty * grid.w + tx), the sources
+#    f.step(budget, limit) -> done
+#                            visit at most `budget` tiles (600), go at most
+#                            `limit` steps from a source (48). true when the
+#                            flood is complete. Calling it after that costs
+#                            nothing and gives true.
+#    f.swap()                the copy just filled becomes the one that is read
+#    f.dir(x, y) -> 0..4     at the pixel place x, y: 0 no way or already at a
+#                            source, 1 right, 2 down, 3 left, 4 up
+#    f.steps(x, y) -> n      steps to the nearest source, -1 if none in reach
+#    f.ready                 false until the first swap()
+#
+#  Ties are broken in the order right, down, left, up, and tiles are visited
+#  in the order they were reached, so every machine builds the same field.
+#  Aim: a slice of 600 tiles in about 0.13 ms.
+#
+#  Inside: each copy is one array, one whole number per tile:
+#  flood number * 2^24 + steps * 8 + direction. A tile belongs to the flood
+#  of its copy when its number is not below that flood's base, so starting a
+#  flood clears nothing. A tile's direction is chosen when the flood visits
+#  it: the first neighbour (right, down, left, up) that is one step nearer.
+#  So the field depends only on the tiles, not on the order of the sources
+#  or on the size of the slices. A tile outside the grid is a wall.
+# ============================================================================
+fn OrbitField(grid, mask) {
+    let f = {"ready": false};
+    let w = grid.w;
+    let h = grid.h;
+    let tile = grid.tile;
+    let count = w * h;
+    let front = [];                     # the copy that dir() reads
+    let back = [];                      # the copy that is being filled
+    let queue = [];                     # tiles in the order they were reached
+    for (let i = 0; i < count; i++) {
+        append(front, 0);
+        append(back, 0);
+        append(queue, 0);
+    }
+    let floods = 0;                     # floods started so far
+    let front_base = 16777216;          # nothing in `front` reaches it yet
+    let back_base = 16777216;
+    let head = 0;                       # queue[head .. tail - 1] wait for their visit
+    let tail = 0;
+
+    f.start = fn(tiles) {
+        floods = floods + 1;
+        back_base = floods * 16777216;
+        head = 0;
+        tail = 0;
+        for (let k = 0; k < len(tiles); k++) {
+            let j = tiles[k];
+            if (j >= 0 && j < count && back[j] < back_base) {
+                back[j] = back_base;
+                queue[tail] = j;
+                tail = tail + 1;
+            }
+        }
+    };
+
+    f.step = fn(budget, limit) {
+        if (head >= tail) { return true; }
+        let bits = grid.bits;
+        let cells = back;
+        let q = queue;
+        let base = back_base;
+        let width = w;
+        let total = count;
+        let walls = mask;
+        let first = head;
+        let free = tail;
+        let stop = first + budget;
+        let edge = base + limit * 8;    # a tile with this number or more grows no further
+        while (first < free && first < stop) {
+            let i = q[first];
+            first = first + 1;
+            let v = cells[i];
+            let nearer = (v >> 3) - 1;
+            let way = 0;
+            let x = i % width;
+            if (v < edge) {
+                let further = v + 8;
+                if (x + 1 < width) {
+                    let j = i + 1;
+                    let u = cells[j];
+                    if (u < base) {
+                        if ((bits[j] & walls) == 0) { cells[j] = further; q[free] = j; free = free + 1; }
+                    } elif ((u >> 3) == nearer) { way = 1; }
+                }
+                if (i + width < total) {
+                    let j = i + width;
+                    let u = cells[j];
+                    if (u < base) {
+                        if ((bits[j] & walls) == 0) { cells[j] = further; q[free] = j; free = free + 1; }
+                    } elif (way == 0 && (u >> 3) == nearer) { way = 2; }
+                }
+                if (x > 0) {
+                    let j = i - 1;
+                    let u = cells[j];
+                    if (u < base) {
+                        if ((bits[j] & walls) == 0) { cells[j] = further; q[free] = j; free = free + 1; }
+                    } elif (way == 0 && (u >> 3) == nearer) { way = 3; }
+                }
+                if (i >= width) {
+                    let j = i - width;
+                    let u = cells[j];
+                    if (u < base) {
+                        if ((bits[j] & walls) == 0) { cells[j] = further; q[free] = j; free = free + 1; }
+                    } elif (way == 0 && (u >> 3) == nearer) { way = 4; }
+                }
+            } else {
+                # as far as the flood goes: only the way back
+                if (x + 1 < width && (cells[i + 1] >> 3) == nearer) { way = 1; }
+                elif (i + width < total && (cells[i + width] >> 3) == nearer) { way = 2; }
+                elif (x > 0 && (cells[i - 1] >> 3) == nearer) { way = 3; }
+                elif (i >= width && (cells[i - width] >> 3) == nearer) { way = 4; }
+            }
+            if (way != 0) { cells[i] = v + way; }
+        }
+        head = first;
+        tail = free;
+        return first >= free;
+    };
+
+    f.swap = fn() {
+        let filled = back;
+        back = front;
+        front = filled;
+        front_base = back_base;
+        head = 0;
+        tail = 0;
+        f.ready = true;
+    };
+
+    f.dir = fn(x, y) {
+        if (x < 0 || y < 0) { return 0; }
+        let tx = tointeger(x / tile);
+        let ty = tointeger(y / tile);
+        if (tx >= w || ty >= h) { return 0; }
+        let v = front[ty * w + tx];
+        if (v < front_base) { return 0; }
+        return v & 7;
+    };
+
+    f.steps = fn(x, y) {
+        if (x < 0 || y < 0) { return -1; }
+        let tx = tointeger(x / tile);
+        let ty = tointeger(y / tile);
+        if (tx >= w || ty >= h) { return -1; }
+        let v = front[ty * w + tx];
+        if (v < front_base) { return -1; }
+        return (v - front_base) >> 3;
+    };
+    return f;
+}

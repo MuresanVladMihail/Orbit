@@ -1,0 +1,29 @@
+# ============================================================================
+#  OrbitPool -- maps that are used again, so a busy loop makes no garbage.
+#
+#    let pool = OrbitPool(fn() { return {"x": 0, "y": 0}; });
+#    let p = pool.get();     a map: a used one if any was given back, else new
+#    pool.give(p);           give it back. The caller must not keep it.
+#    pool.made, pool.free    how many were ever made, how many wait
+#
+#  get() does not clean a used map: set every field you read.
+# ============================================================================
+fn OrbitPool(make) {
+    let waiting = [];
+    let pool = {"made": 0, "free": 0};
+
+    pool.get = fn() {
+        if (pool.free > 0) {
+            pool.free = pool.free - 1;
+            return delete(waiting, pool.free);
+        }
+        pool.made = pool.made + 1;
+        return make();
+    };
+
+    pool.give = fn(thing) {
+        append(waiting, thing);
+        pool.free = pool.free + 1;
+    };
+    return pool;
+}

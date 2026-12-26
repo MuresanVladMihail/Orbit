@@ -1,0 +1,49 @@
+# OrbitPhonePreview(options) gives a desktop test or screenshot phone layout.
+# Example: OrbitPhonePreview({"points": [852, 393], "insets": [59, 0, 59, 21], "scale": 1.5})
+# The insets are [left, top, right, bottom] in points. Each option is optional.
+# The defaults describe a landscape 852 x 393 point phone at 1.5x for preview.
+# Use p.window_size() to request those pixels in your config or window code.
+# The safe area follows the actual drawing size. p.save_dir(game) uses a
+# desktop folder with "-phone-preview" appended to the game's name.
+fn orbit_phone_preview_option(options, name, default_value) {
+    if (options != null && options[name] != null) { return options[name]; }
+    return default_value;
+}
+
+fn OrbitPhonePreview(options=null) {
+    let p = OrbitPhone();
+    let desktop = OrbitPlatform("desktop");
+    let points = orbit_phone_preview_option(options, "points", [852, 393]);
+    let edges = orbit_phone_preview_option(options, "insets", [59, 0, 59, 21]);
+    let scale = orbit_phone_preview_option(options, "scale", 1.5);
+    assert(len(points) == 2 && points[0] > 0 && points[1] > 0 && scale > 0,
+           "OrbitPhonePreview needs positive dimensions and scale");
+    assert(len(edges) == 4 && edges[0] >= 0 && edges[1] >= 0 && edges[2] >= 0 && edges[3] >= 0 &&
+           edges[0] + edges[2] < points[0] && edges[1] + edges[3] < points[1],
+           "OrbitPhonePreview insets must fit inside the phone");
+    let width = points[0];
+    let height = points[1];
+    let safe = [edges[0], edges[1], width - edges[2], height - edges[3]];
+
+    p.window_size = fn() {
+        return [tointeger(math_max(1, math_floor(width * scale + 0.5))),
+                tointeger(math_max(1, math_floor(height * scale + 0.5)))];
+    };
+    p.safe_area = fn() {
+        let sx = love.graphics.getWidth() / width;
+        let sy = love.graphics.getHeight() / height;
+        let x = tointeger(math_ceil(safe[0] * sx));
+        let y = tointeger(math_ceil(safe[1] * sy));
+        let right = tointeger(math_floor(safe[2] * sx));
+        let bottom = tointeger(math_floor(safe[3] * sy));
+        return [x, y, math_max(0, right - x), math_max(0, bottom - y)];
+    };
+    p.pixels_per_point = fn() {
+        return math_min(love.graphics.getWidth() / width, love.graphics.getHeight() / height);
+    };
+    p.save_dir = fn(game=null) {
+        if (game == null || game == "") { return desktop.save_dir(); }
+        return desktop.save_dir(game + "-phone-preview");
+    };
+    return p;
+}

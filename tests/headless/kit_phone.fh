@@ -1,0 +1,66 @@
+include "love.fh"
+include "../../platform.fh"
+include "../../phone.fh"
+include "../../phone_preview.fh"
+
+fn phone_test_rect(got, expected) {
+    assert(len(got) == len(expected), "rectangle or size has the right number of components");
+    for (let i = 0; i < len(expected); i++) {
+        assert(got[i] == expected[i], "component " + i + " expected " + expected[i] + ", got " + got[i]);
+    }
+}
+
+fn phone_test_native() {
+    let p = OrbitPhone();
+    let seen = [];
+    let safe = [186, 0, 2250, 1146];
+    love.filesystem = {"getSaveDirectory": fn(organization=null, identity=null) {
+        append(seen, organization == null && identity == null);
+        return "/fixture/Game Data";
+    }};
+    love.window.getSafeArea = fn() { return safe; };
+    love.graphics.getDPIScale = fn() { return 3.0; };
+    assert(p.name == "phone" && !p.has_window() && !p.can_quit(), "phone capabilities");
+    assert(p.touch_layer() == null && p.hint("confirm") == "", "games supply their own controls");
+    phone_test_rect(p.safe_area(), [186, 0, 2250, 1146]);
+    assert(p.pixels_per_point() == 3.0, "engine scale");
+    safe = [0, 140, 1206, 2360];
+    love.graphics.getDPIScale = fn() { return 2.0; };
+    phone_test_rect(p.safe_area(), [0, 140, 1206, 2360]);
+    assert(p.pixels_per_point() == 2.0, "re-read the scale after display changes");
+    love.graphics.getDPIScale = fn() { return 0.0; };
+    assert(p.pixels_per_point() == 1.0, "no engine window yet");
+
+    assert(p.save_dir("Fixture") == "/fixture/Game Data/" && seen[0], "use the engine save identity");
+    assert(p.save_dir() == "/fixture/Game Data/" && seen[1], "OrbitStore can ask without a game");
+    love.filesystem.getSaveDirectory = fn() { return "/fixture/New/"; };
+    assert(p.save_dir() == "/fixture/New/", "honor identity changes and preserve the trailing slash");
+    love.filesystem.getSaveDirectory = fn() { assert(false, "filesystem unavailable"); };
+    assert(p.save_dir() == "", "an engine error leaves the save directory unavailable");
+}
+
+fn phone_test_preview() {
+    love.graphics.getWidth = fn() { return HEADLESS.window[0]; };
+    love.graphics.getHeight = fn() { return HEADLESS.window[1]; };
+    let p = OrbitPhonePreview();
+    assert(p.name == "phone" && !p.has_window() && !p.can_quit(), "preview uses phone capabilities");
+    phone_test_rect(p.window_size(), [1278, 590]);
+    HEADLESS.window = [1704, 786];
+    phone_test_rect(p.safe_area(), [118, 0, 1468, 744]);
+    assert(p.pixels_per_point() == 2.0, "scale follows the real preview pixels");
+    assert(p.save_dir() == "", "preview does not ask the phone engine for a save folder");
+
+    let portrait = OrbitPhonePreview({"points": [400, 800], "insets": [9, 20, 3, 10], "scale": 2});
+    phone_test_rect(portrait.window_size(), [800, 1600]);
+    HEADLESS.window = [402, 800];
+    phone_test_rect(portrait.safe_area(), [10, 20, 388, 770]);
+    assert(portrait.pixels_per_point() == 1.0, "density uses the limiting scale");
+    let bad = pcall(OrbitPhonePreview, {"points": [100, 800]});
+    assert(!bad.ok, "insets larger than the preview are rejected");
+}
+
+fn main() {
+    phone_test_native();
+    phone_test_preview();
+    print("OK\n");
+}

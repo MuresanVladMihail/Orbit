@@ -1,0 +1,316 @@
+# ============================================================================
+#  OrbitScreen -- a small fixed-height picture shown crisp in a window of any
+#  size.
+#
+#  The game draws into a low canvas ("virtual picture"); the
+#  screen shows it in the window through a "sharp" shader: flat inside each
+#  virtual pixel, smooth only on the pixel borders, so every scale is clean.
+#
+#    let screen = OrbitScreen(platform, options)
+#        options: {"base_w": 480, "base_h": 270, "max_w": 600,
+#                  "bars": [r, g, b] (0 to 255, the colour beside the picture),
+#                  "pixel_perfect": false}
+#    screen.resize(window_w, window_h)   call at the start and from love_resize
+#    screen.w, screen.h      the virtual picture: h is always base_h; w is
+#                            base_w for 16:9, up to max_w for a wider window
+#    screen.scale            window pixels per virtual pixel (a decimal)
+#    screen.ox, screen.oy    window pixel of the picture's top-left
+#    screen.safe             {x, y, w, h} in virtual pixels: the part that no
+#                            notch or rounded corner covers
+#    screen.pixel_perfect    the option; the options menu may set it, then it
+#                            calls resize
+#
+#    | window        | w           | scale                         |
+#    | 16:9          | 480         | height / 270                  |
+#    | wider         | up to 600   | height / 270                  |
+#    | even wider    | 600         | height / 270, bars left+right |
+#    | 4:3, taller   | 480         | width / 480, bars above+below |
+#    | pixel_perfect | 480         | whole numbers only, bars      |
+#
+#    screen.begin_scene(camera)   draw into the scene canvas (w + 2 by h + 2:
+#                            one spare pixel on each side). The canvas is
+#                            cleared with `bars`. The transform is set so that
+#                            the world pixel (floor(camera.x), floor(camera.y))
+#                            is the canvas pixel (1, 1): callers draw at WORLD
+#                            pixels, whole numbers. camera: any map with x, y
+#                            (top-left world place, decimals) and, if it has
+#                            them, shake_x, shake_y (decimals, in virtual px).
+#                            With a shake it is the world pixel
+#                            floor(camera.x + shake_x): the whole pixels of the
+#                            shake move the canvas, only the rest is left to
+#                            present(). To draw in canvas pixels (a light
+#                            canvas over everything): push, origin, draw, pop.
+#    screen.end_scene()      back to the window, transform back
+#    screen.scene            the scene canvas (so the view can lay a light
+#                            canvas over it before end_scene)
+#    screen.begin_hud(), screen.end_hud()
+#                            a transparent canvas of w by h, cleared; callers
+#                            draw at virtual pixels
+#    screen.present()        clear the window with `bars`, draw the scene
+#                            canvas through the sharp shader, moved by the
+#                            part of the camera place and of the shake that
+#                            was not whole (so scrolling is smooth and pixels
+#                            stay on their grid), cut to the picture; then the
+#                            HUD canvas with blend mode "premultiplied",
+#                            then "alpha" again. The HUD goes
+#                            through the sharp shader too. The rest of the
+#                            camera place is rounded to whole WINDOW pixels:
+#                            scrolling moves in steps of one window pixel, and
+#                            at a whole scale every edge stays crisp.
+#    screen.shade(grey, dim)  how the NEXT present() shows the scene canvas
+#                            (not the HUD): grey 0 (colour) to 1 (grey by
+#                            brightness), then times dim (1: as it is). A
+#                            game stopped under a menu greys its world this
+#                            way; 0, 1 again shows it as it is
+#    screen.scissor(x, y, w, h)   cut drawing to this box of VIRTUAL pixels of
+#                            the canvas being drawn; no arguments: no cut. (The
+#                            engine counts y from the bottom in the window and
+#                            from the top in a canvas.) Between begin_scene and
+#                            end_scene the box is in pixels of the PICTURE
+#                            (0, 0 is its top-left), not of the world. Every
+#                            begin_ and end_ takes the cut away.
+#    screen.to_virtual(px, py) -> [x, y]   a window pixel (the mouse) as a
+#                            virtual pixel of the HUD canvas, decimals
+#    screen.to_world(px, py, camera) -> [x, y]   the same as a world pixel
+# ============================================================================
+# The sharp shader: flat inside each virtual pixel, smooth only
+# on the pixel borders. It reads the canvas at the middle of the virtual pixel
+# and leaves that middle only in the last half window pixel before a border.
+# grey and dim: screen.shade (0 and 1 leave the colour as it is).
+fn orbit_screen_shader() {
+    return "extern vec2 canvas_size;\n" +
+           "extern float pixel_scale;\n" +
+           "extern float grey;\n" +
+           "extern float dim;\n" +
+           "vec4 effect(vec4 color, Image tex, vec2 uv, vec2 screen_coords) {\n" +
+           "  vec2 at = uv * canvas_size;\n" +
+           "  vec2 cell = floor(at);\n" +
+           "  vec2 off = at - cell - 0.5;\n" +
+           "  float still = 0.5 - 0.5 / pixel_scale;\n" +
+           "  vec2 slide = (off - clamp(off, -still, still)) * pixel_scale;\n" +
+           "  vec2 pos = clamp(cell + 0.5 + slide, vec2(0.5), canvas_size - 0.5);\n" +
+           "  vec4 p = Texel(tex, pos / canvas_size) * color;\n" +
+           "  float l = dot(p.rgb, vec3(0.30, 0.59, 0.11));\n" +
+           "  return vec4(mix(p.rgb, vec3(l), grey) * dim, p.a);\n" +
+           "}\n";
+}
+
+fn orbit_screen_spec() {
+    return {"base_w": 480, "base_h": 270, "max_w": 600, "bars": [0, 0, 0], "pixel_perfect": false};
+}
+
+fn OrbitScreen(platform, options) {
+    let opt = orbit_screen_spec();
+    let names = orbit_keys(opt);
+    for (let i = 0; i < len(names); i++) {
+        if (options != null && options[names[i]] != null) { opt[names[i]] = options[names[i]]; }
+    }
+    let screen = {"w": opt.base_w, "h": opt.base_h, "scale": 1.0, "ox": 0, "oy": 0,
+                  "scene": null, "pixel_perfect": opt.pixel_perfect == true,
+                  "safe": {"x": 0, "y": 0, "w": opt.base_w, "h": opt.base_h}};
+    let bars = opt.bars;
+    let shader = love.graphics.newShader(orbit_screen_shader());
+    let s = {"hud": null,
+             "canvas_w": 0,                 # the width the canvases were made for
+             "window_w": 0, "window_h": 0,
+             "rest_x": 0.0, "rest_y": 0.0,  # the part of camera and shake that was not whole
+             "grey": 0.0, "dim": 1.0,       # screen.shade
+             "target": "window"};           # what is drawn into: "window", "scene", "hud"
+
+    # How a box of virtual pixels lies in each target, for the scissor:
+    # [pixels per virtual pixel, x of virtual 0, y of virtual 0, y from the bottom]
+    let lie = {};
+    lie.window = fn() { return [screen.scale, screen.ox, screen.oy, true]; };
+    lie.scene = fn() { return [1.0, 1, 1, false]; };
+    lie.hud = fn() { return [1.0, 0, 0, false]; };
+
+    let clear = fn(r, g, b, a) {
+        love.graphics.setScissor();
+        love.graphics.setBackgroundColor(r, g, b, a);
+        love.graphics.clear();
+        love.graphics.setBackgroundColor(bars[0], bars[1], bars[2], 255);
+    };
+
+    # canvases for a picture `w` wide; the old ones are dropped
+    let make_canvases = fn(w) {
+        screen.scene = null;
+        s.hud = null;
+        screen.scene = love.graphics.newCanvas(w + 2, screen.h + 2);
+        s.hud = love.graphics.newCanvas(w, screen.h);
+        s.canvas_w = w;
+        love.graphics.setCanvas(screen.scene);
+        clear(bars[0], bars[1], bars[2], 255);
+        love.graphics.setCanvas(s.hud);
+        clear(0, 0, 0, 0);
+        love.graphics.setCanvas();
+    };
+
+    # the platform's safe area [x, y, w, h] in window pixels as whole virtual
+    # pixels inside the picture; the whole picture when it says nothing useful
+    let lay_safe = fn() {
+        let safe = screen.safe;
+        safe.x = 0;
+        safe.y = 0;
+        safe.w = screen.w;
+        safe.h = screen.h;
+        let area = platform.safe_area();
+        if (type(area) != "array" || len(area) < 4 || area[2] <= 0 || area[3] <= 0) { return; }
+        let scale = screen.scale;
+        let x0 = orbit_clamp(tointeger(math_ceil((area[0] - screen.ox) / scale - 0.001)), 0, screen.w);
+        let y0 = orbit_clamp(tointeger(math_ceil((area[1] - screen.oy) / scale - 0.001)), 0, screen.h);
+        let x1 = orbit_clamp(orbit_floor((area[0] + area[2] - screen.ox) / scale + 0.001), 0, screen.w);
+        let y1 = orbit_clamp(orbit_floor((area[1] + area[3] - screen.oy) / scale + 0.001), 0, screen.h);
+        if ((x1 - x0) * 2 < screen.w || (y1 - y0) * 2 < screen.h) { return; }
+        safe.x = x0;
+        safe.y = y0;
+        safe.w = x1 - x0;
+        safe.h = y1 - y0;
+    };
+
+    screen.resize = fn(window_w, window_h) {
+        let base_w = opt.base_w;
+        let base_h = opt.base_h;
+        if (window_w < 1 || window_h < 1) { return; }
+        let w = base_w;
+        let scale = 1.0;
+        if (screen.pixel_perfect == true) {
+            # whole numbers only, bars on every side that is left over
+            scale = math_max(1, tointeger(math_min(window_w / base_w, window_h / base_h))) * 1.0;
+        } elif (window_w * base_h >= window_h * base_w) {
+            # 16:9 or wider: the height fits, the width shows more, up to max_w
+            scale = window_h * 1.0 / base_h;
+            w = orbit_clamp(tointeger(window_w * base_h / window_h), base_w, opt.max_w);
+        } else {
+            # narrower (16:10, 4:3): the width fits, bars above and below
+            scale = window_w * 1.0 / base_w;
+        }
+        screen.w = w;
+        screen.h = base_h;
+        screen.scale = scale;
+        # the picture in whole window pixels, as present() cuts it: w * scale
+        # can be a hair above the window (481 x 271: 1e-14) and floor() of
+        # the bar would then be -1
+        screen.ox = orbit_floor((window_w - orbit_round(w * scale)) / 2.0);
+        screen.oy = orbit_floor((window_h - orbit_round(base_h * scale)) / 2.0);
+        s.window_w = window_w;
+        s.window_h = window_h;
+        lay_safe();
+        if (w != s.canvas_w) { make_canvases(w); }
+    };
+
+    screen.begin_scene = fn(camera) {
+        let x = camera.x;
+        let y = camera.y;
+        if (camera.shake_x != null) { x = x + camera.shake_x; }
+        if (camera.shake_y != null) { y = y + camera.shake_y; }
+        let whole_x = orbit_floor(x);
+        let whole_y = orbit_floor(y);
+        s.rest_x = x - whole_x;
+        s.rest_y = y - whole_y;
+        s.target = "scene";
+        love.graphics.setCanvas(screen.scene);
+        clear(bars[0], bars[1], bars[2], 255);
+        love.graphics.push();
+        love.graphics.origin();
+        love.graphics.translate(1 - whole_x, 1 - whole_y);
+    };
+
+    screen.end_scene = fn() {
+        love.graphics.pop();
+        love.graphics.setScissor();
+        love.graphics.setCanvas();
+        s.target = "window";
+    };
+
+    screen.begin_hud = fn() {
+        s.target = "hud";
+        love.graphics.setCanvas(s.hud);
+        clear(0, 0, 0, 0);
+        love.graphics.push();
+        love.graphics.origin();
+    };
+
+    screen.end_hud = fn() {
+        s.target = "window";
+        love.graphics.pop();
+        love.graphics.setScissor();
+        love.graphics.setCanvas();
+    };
+
+    screen.present = fn() {
+        let scale = screen.scale;
+        let rest_x = s.rest_x;
+        let rest_y = s.rest_y;
+        # whole window pixels: at a whole scale every window pixel is then one
+        # pure virtual pixel, also while the camera rests at a fraction
+        if (scale >= 1.0) {
+            rest_x = orbit_round(rest_x * scale) / scale;
+            rest_y = orbit_round(rest_y * scale) / scale;
+        }
+        # setCanvas() also takes the window's size again (a window that was
+        # resized keeps the old drawing size until then)
+        love.graphics.setCanvas();
+        love.graphics.push();
+        love.graphics.origin();
+        clear(bars[0], bars[1], bars[2], 255);
+        # cut to the picture: a window pixel belongs to it when its middle does
+        let cut_w = orbit_round(screen.w * scale);
+        let cut_h = orbit_round(screen.h * scale);
+        love.graphics.setScissor(screen.ox, s.window_h - screen.oy - cut_h, cut_w, cut_h);
+        love.graphics.setColor(255, 255, 255, 255);
+        # "replace": whatever light or glow did to the alpha of the scene
+        # canvas, its colours are shown as they are
+        love.graphics.setBlendMode("replace");
+        love.graphics.setShader(shader);
+        love.shader.send(shader, "pixel_scale", math_max(1.0, scale));
+        love.shader.send(shader, "canvas_size", [screen.w + 2.0, screen.h + 2.0]);
+        love.shader.send(shader, "grey", s.grey);
+        love.shader.send(shader, "dim", s.dim);
+        love.graphics.draw(screen.scene, screen.ox - (1.0 + rest_x) * scale,
+                           screen.oy - (1.0 + rest_y) * scale, 0, scale, scale);
+        love.shader.send(shader, "canvas_size", [screen.w * 1.0, screen.h * 1.0]);
+        love.shader.send(shader, "grey", 0.0);
+        love.shader.send(shader, "dim", 1.0);
+        love.graphics.setBlendMode("premultiplied");
+        love.graphics.draw(s.hud, screen.ox, screen.oy, 0, scale, scale);
+        love.graphics.setBlendMode("alpha");
+        love.graphics.setShader(null);
+        love.graphics.setScissor();
+        love.graphics.pop();
+    };
+
+    screen.shade = fn(grey, dim) {
+        s.grey = orbit_clamp(grey * 1.0, 0.0, 1.0);
+        s.dim = orbit_clamp(dim * 1.0, 0.0, 1.0);
+    };
+    screen.shaded = fn() { return [s.grey, s.dim]; };
+
+    screen.scissor = fn(x=null, y=null, w=null, h=null) {
+        if (x == null || y == null || w == null || h == null) {
+            love.graphics.setScissor();
+            return;
+        }
+        let l = lie[s.target]();
+        let k = l[0];
+        let left = orbit_round(l[1] + x * k);
+        let top = orbit_round(l[2] + y * k);
+        let right = orbit_round(l[1] + (x + w) * k);
+        let bottom = orbit_round(l[2] + (y + h) * k);
+        let from_y = top;
+        if (l[3]) { from_y = s.window_h - bottom; }
+        love.graphics.setScissor(left, from_y, math_max(0, right - left), math_max(0, bottom - top));
+    };
+
+    screen.to_virtual = fn(px, py) {
+        return [(px - screen.ox) / screen.scale, (py - screen.oy) / screen.scale];
+    };
+
+    screen.to_world = fn(px, py, camera) {
+        return [camera.x + (px - screen.ox) / screen.scale,
+                camera.y + (py - screen.oy) / screen.scale];
+    };
+
+    screen.resize(love.window.getWidth(), love.window.getHeight());
+    if (s.canvas_w == 0) { make_canvases(screen.w); }     # no window size yet
+    return screen;
+}

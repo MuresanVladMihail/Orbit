@@ -1,0 +1,357 @@
+# OrbitSound (sound.fh) with the stand-in engine of love.fh
+# and a stand-in love.audio made by this test (love.fh has none): takes never
+# twice in a row, a file of a row by its name, stacking within 40 ms, voices
+# per name, priority and the voice limit, a voice that ended is stopped and
+# used again, left and right, pitch, loops, ducks, missing files, mute,
+# prepare(), the global volume, and no engine at all; a row's own level
+# spread (vary_db) and its jitter.
+include "love.fh"
+include "../../orbit_2d.fh"
+
+# Every file plays for `long` seconds unless the test says otherwise.
+fn kit_sound_audio(log) {
+    let make = fn(path, kind="static") {
+        let src = {"path": path, "kind": kind, "playing": false, "vol": 1.0, "pitch": 1.0,
+                   "looping": false, "x": 0.0, "z": 0.0, "plays": 0, "calls": [],
+                   "dur": log.long};
+        append(log.sources, src);
+        return src;
+    };
+    return {
+        "newSource": make,
+        "play": fn(src) {
+            src.playing = true;
+            src.plays = src.plays + 1;
+            append(src.calls, "play");
+            append(log.played, src.path);
+        },
+        "stop": fn(src) {
+            src.playing = false;
+            append(src.calls, "stop");
+        },
+        "setVolume": fn(src, v) { src.vol = v; },
+        "setPitch": fn(src, p) { src.pitch = p; },
+        "setLooping": fn(src, on) { src.looping = on; },
+        "setPosition": fn(src, x, y, z) {
+            src.x = x;
+            src.z = z;
+        },
+        "getDuration": fn(src) { return src.dur; },
+        "tell": fn(src) { return 0.0; },
+        "isPlaying": fn(src) { return src.playing; },
+        "setGlobalVolume": fn(v) { log.global = v; }
+    };
+}
+
+fn kit_sound_row(files, level, prio, voices, pitch, ladder=false) {
+    return {"family": "Test", "files": files, "level": level, "priority": prio, "voices": voices,
+            "pitch": pitch, "ladder": ladder, "long_short": false, "what": "a test"};
+}
+
+fn kit_sound_table() {
+    return {"master": 0.65, "mix": {"voices_desktop": 32, "stack_window": 0.04},
+            "sounds": {
+                "shot": kit_sound_row(["note_1.wav", "note_2.wav", "note_3.wav"], 0.5, 4, 3,
+                                      [0.96, 1.04]),
+                "bang": kit_sound_row(["explosion_1.wav", "explosion_2.wav"], 1.0, 5, 6, [1.0, 1.0]),
+                "coin": kit_sound_row(["gold_1.wav", "gold_2.wav", "gold_3.wav", "gold_4.wav", "gold_5.wav"],
+                                      0.34, 3, 4, [1.0, 1.0], true),
+                "dust": kit_sound_row(["short_1.wav", "short_2.wav"], 0.3, 1, 2, [1.0, 1.0]),
+                "low": kit_sound_row(["soft_1.wav", "soft_2.wav"], 0.2, 1, 6, [1.0, 1.0]),
+                "mid": kit_sound_row(["medium_1.wav", "medium_2.wav"], 0.6, 3, 6, [1.0, 1.0]),
+                "hum": kit_sound_row(["tone.wav"], 0.4, 3, 2, [1.0, 1.0]),
+                "nofile": kit_sound_row([], 0.5, 3, 2, [1.0, 1.0]),
+                "lost": kit_sound_row(["no_such_file_anywhere.wav"], 0.5, 3, 2, [1.0, 1.0]),
+                "even": kit_sound_vary_row(["even_1.wav", "even_2.wav"], [1.0, 1.0], 2.0, 0.0),
+                "still": kit_sound_vary_row(["still_1.wav", "still_2.wav"], [0.95, 1.05], 0.0, 0.0),
+                "late": kit_sound_vary_row(["late_1.wav", "late_2.wav"], [0.94, 1.06], 2.0, 0.1)}};
+}
+
+# a row that says how it varies: +- vary_db of level, up to jitter s late
+fn kit_sound_vary_row(files, pitch, vary_db, jitter) {
+    let row = kit_sound_row(files, 0.5, 3, 4, pitch);
+    row.vary_db = vary_db;
+    row.jitter = jitter;
+    return row;
+}
+
+fn kit_sound_new_log() {
+    return {"sources": [], "played": [], "global": -1.0, "long": 10.0};
+}
+
+fn kit_sound_near(a, b) { return a - b < 0.0001 && b - a < 0.0001; }
+
+# the source that played last
+fn kit_sound_last(log) {
+    let path = log.played[len(log.played) - 1];
+    let i = len(log.sources) - 1;
+    while (i >= 0) {
+        if (log.sources[i].path == path && log.sources[i].playing) { return log.sources[i]; }
+        i = i - 1;
+    }
+    return null;
+}
+
+fn kit_sound_takes(log) {
+    let sound = OrbitSound(kit_sound_table(), ".engine/fixtures/");
+    assert(kit_sound_near(log.global, 0.65), "the global volume is the table's master");
+    let seen = {};
+    let before = "";
+    for (let i = 0; i < 200; i++) {
+        assert(sound.play("shot"), "shot " + i + " plays");
+        let path = log.played[len(log.played) - 1];
+        assert(path != before, "a take twice in a row: " + path);
+        before = path;
+        seen[path] = true;
+        let src = kit_sound_last(log);
+        assert(src.pitch >= 0.96 && src.pitch <= 1.04, "the pitch stays in the row's range");
+        # +-1.5 dB on 0.5
+        assert(src.vol >= 0.5 * 0.84 && src.vol <= 0.5 * 1.19, "the volume stays within 1.5 dB");
+        sound.update(11.0);
+    }
+    assert(len(orbit_keys(seen)) == 3, "all three takes are used");
+    # a voice that has ended is the same source again: no new load, stopped before it plays
+    let loaded = sound.loaded;
+    assert(loaded == 3, "one source per take was enough, not " + loaded);
+    for (let i = 0; i < len(log.sources); i++) {
+        let calls = log.sources[i].calls;
+        for (let k = 0; k < len(calls); k++) {
+            if (calls[k] == "play") { assert(k > 0 && calls[k - 1] == "stop", "stopped before play"); }
+        }
+    }
+    # a file of a row by its name; a ladder plays its first file by the row's name
+    sound.play("gold_3");
+    assert(string_ends_with(log.played[len(log.played) - 1], "gold_3.wav"), "gold_3 is that file of coin");
+    sound.play("coin");
+    assert(string_ends_with(log.played[len(log.played) - 1], "gold_1.wav"), "a ladder by its name: gold_1");
+    assert(sound.row("gold_4").ladder == true && sound.has("gold_5") && !sound.has("gold_6"),
+           "row() and has() know the files");
+    print("takes: never twice in a row, 3 of 3 used, 3 sources; files by name\n");
+}
+
+fn kit_sound_stacking(log) {
+    let sound = OrbitSound(kit_sound_table(), ".engine/fixtures/");
+    let vols = [];
+    for (let i = 0; i < 4; i++) {
+        let ok = sound.play("bang");
+        if (ok) { append(vols, kit_sound_last(log).vol); }
+    }
+    assert(len(vols) == 3, "the 4th within 40 ms is not played");
+    assert(kit_sound_near(vols[0], 1.0) && kit_sound_near(vols[1], 1.0 / 1.6) && kit_sound_near(vols[2], 1.0 / 2.2),
+           "stacked at 1, 1/1.6, 1/2.2: " + vols[0] + " " + vols[1] + " " + vols[2]);
+    assert(sound.dropped == 1, "one dropped");
+    sound.update(0.05);
+    assert(sound.play("bang") && kit_sound_near(kit_sound_last(log).vol, 1.0), "after 40 ms full again");
+    # voices of one name: the newest is dropped
+    assert(sound.play("dust"), "dust 1");
+    sound.update(0.05);
+    assert(sound.play("dust"), "dust 2");
+    sound.update(0.05);
+    assert(!sound.play("dust"), "dust 3: the row allows 2");
+    sound.update(10.0);
+    assert(sound.play("dust"), "after they ended there is room again");
+    print("stacking: 1, 0.625, 0.455, none; 2 voices of dust, the 3rd dropped\n");
+}
+
+fn kit_sound_priority(log) {
+    let sound = OrbitSound(kit_sound_table(), ".engine/fixtures/");
+    sound.limit(3);
+    let lows = [];
+    for (let i = 0; i < 3; i++) {
+        assert(sound.play("low"), "low " + i);
+        append(lows, kit_sound_last(log));
+        sound.update(0.05);
+    }
+    assert(sound.voices_now() == 3, "three voices");
+    assert(sound.play("mid"), "a higher priority takes the place of the lowest");
+    assert(!lows[0].playing && lows[1].playing && lows[2].playing, "... the oldest of the lowest");
+    sound.update(0.05);
+    sound.play("mid");
+    sound.update(0.05);
+    sound.play("mid");
+    sound.update(0.05);
+    assert(sound.voices_now() == 3 && !lows[1].playing && !lows[2].playing, "three mids now");
+    assert(!sound.play("low"), "nothing lower to take: dropped");
+    for (let i = 0; i < 4; i++) {
+        assert(sound.play("bang"), "priority 5 always plays (" + i + ")");
+        sound.update(0.05);
+    }
+    assert(sound.voices_now() == 4, "the 4th bang plays over the limit: " + sound.voices_now());
+    print("priority: the oldest lowest makes room, priority 5 always plays\n");
+}
+
+fn kit_sound_place_pitch(log) {
+    let sound = OrbitSound(kit_sound_table(), ".engine/fixtures/");
+    sound.play("bang", 1.0);
+    let src = kit_sound_last(log);
+    assert(kit_sound_near(src.x, 0.7071068) && kit_sound_near(src.z, -0.7071068), "x = 1: 45 degrees right");
+    sound.update(1.0);
+    sound.play("bang", -0.5, 2.0, 0.5);
+    src = kit_sound_last(log);
+    assert(kit_sound_near(src.x, -0.3826834) && kit_sound_near(src.z, -0.9238795), "x = -0.5: 22.5 degrees left");
+    assert(kit_sound_near(src.pitch, 2.0) && kit_sound_near(src.vol, 0.5), "pitch and volume multiply the row's");
+    sound.update(1.0);
+    sound.play("bang", 3.0);
+    assert(kit_sound_near(kit_sound_last(log).x, 0.7071068), "x is at most 1");
+    sound.update(1.0);
+    sound.play("bang");
+    assert(kit_sound_near(kit_sound_last(log).x, 0.0) && kit_sound_near(kit_sound_last(log).z, -1.0), "x = 0: straight ahead");
+    print("place: x -1..1 is 45 degrees left..right at distance 1; pitch, volume\n");
+}
+
+fn kit_sound_loops(log) {
+    let sound = OrbitSound(kit_sound_table(), ".engine/fixtures/");
+    assert(sound.loop("hum"), "a loop starts");
+    let src = kit_sound_last(log);
+    assert(src.looping && src.playing && kit_sound_near(src.vol, 0.4), "looping at the row's level");
+    let n = len(log.played);
+    sound.loop("hum");
+    assert(len(log.played) == n, "a loop that sounds is not started twice");
+    sound.loop_level("hum", 0.5, 1.19);
+    assert(kit_sound_near(src.vol, 0.2) && kit_sound_near(src.pitch, 1.19), "loop_level: volume x level, pitch");
+    sound.update(100.0);
+    assert(src.playing && sound.voices_now() == 1, "a loop does not end");
+    sound.limit(1);
+    assert(!sound.play("low"), "a loop is never taken for a lower sound");
+    sound.stop("hum");
+    assert(!src.playing && sound.voices_now() == 0, "stop() ends it");
+    print("loops: once, loop_level, never ending, never taken, stop\n");
+}
+
+fn kit_sound_ducks(log) {
+    let sound = OrbitSound(kit_sound_table(), ".engine/fixtures/");
+    sound.play("bang");
+    let bang = kit_sound_last(log);
+    sound.duck(0.4, 0.25);
+    assert(kit_sound_near(bang.vol, 0.4), "a duck lowers what sounds");
+    sound.update(0.05);
+    sound.play("mid");
+    let mid = kit_sound_last(log);
+    assert(kit_sound_near(mid.vol, 0.6 * 0.4), "... and what starts during it");
+    sound.update(0.19);
+    assert(kit_sound_near(bang.vol, 0.4), "it holds for its 0.25 s");
+    sound.update(0.02);
+    assert(bang.vol > 0.45 && bang.vol < 0.95, "it comes back over 0.15 s: " + bang.vol);
+    sound.update(0.2);
+    assert(kit_sound_near(bang.vol, 1.0), "back");
+    sound.duck(0.4, 0.25, "bang");
+    assert(kit_sound_near(bang.vol, 1.0) && kit_sound_near(mid.vol, 0.24), "a spared name is not ducked");
+    sound.update(0.5);
+    sound.duck(0.5, 1.0);
+    sound.duck(0.2, 0.1);
+    assert(kit_sound_near(mid.vol, 0.6 * 0.2), "the lowest duck wins");
+    sound.update(0.2);
+    sound.update(0.2);
+    assert(kit_sound_near(mid.vol, 0.6 * 0.5), "then the longer one holds");
+    print("ducks: what sounds and what starts, back in 0.15 s, spare, the lowest wins\n");
+}
+
+fn kit_sound_missing(log) {
+    let sound = OrbitSound(kit_sound_table(), ".engine/fixtures/");
+    assert(!sound.play("nofile") && sound.missing.nofile == true, "a row without a file is silent");
+    assert(!sound.play("lost") && sound.missing.lost == true, "a file that is not there is silent");
+    assert(!sound.play("not_a_row") && sound.missing.not_a_row == true, "an unknown name is silent");
+    assert(!sound.loop("nofile"), "no loop without a file");
+    assert(sound.asked.nofile == 2 && sound.asked.lost == 1, "asked is counted");
+    assert(!sound.has("nofile") && sound.has("shot"), "has()");
+    # mute
+    sound.play("bang");
+    let bang = kit_sound_last(log);
+    sound.mute(true);
+    assert(!bang.playing && sound.voices_now() == 0, "mute stops what sounds");
+    assert(!sound.play("bang") && sound.asked.bang == 2, "muted: nothing plays, asked counts");
+    sound.mute(false);
+    assert(sound.play("bang"), "and plays again");
+    # prepare: a few files per picture
+    let loaded = sound.loaded;
+    sound.prepare(["shot", "coin", "nofile", "not_a_row"]);
+    sound.update(0.016);
+    assert(sound.loaded == loaded + 4, "4 files in one picture, not " + (sound.loaded - loaded));
+    sound.update(0.016);
+    sound.update(0.016);
+    assert(sound.loaded == loaded + 8, "then the rest: 8 files");
+    print("missing: silent and logged once; mute; prepare 4 a picture\n");
+}
+
+fn kit_sound_vary(log) {
+    let sound = OrbitSound(kit_sound_table(), ".engine/fixtures/");
+    # a fixed pitch with its own level spread of +-2 dB
+    let low = 10.0;
+    let high = 0.0;
+    for (let i = 0; i < 100; i++) {
+        assert(sound.play("even"), "even " + i);
+        let src = kit_sound_last(log);
+        assert(kit_sound_near(src.pitch, 1.0), "a fixed pitch stays fixed");
+        let r = src.vol / 0.5;
+        if (r < low) { low = r; }
+        if (r > high) { high = r; }
+        sound.update(11.0);
+    }
+    assert(low >= 0.7943 && high <= 1.259 && high - low > 0.3, "+-2 dB of level: " + low + " .. " + high);
+    # vary_db 0: the level stays although the pitch varies
+    for (let i = 0; i < 20; i++) {
+        sound.play("still");
+        let src = kit_sound_last(log);
+        assert(kit_sound_near(src.vol, 0.5) && src.pitch >= 0.95 && src.pitch <= 1.05, "still: level kept, pitch varies");
+        sound.update(11.0);
+    }
+    # a jitter of 0.1 s: accepted at once, started within 0.1 s, never the same delay
+    let first = 100;
+    let last = 0;
+    for (let i = 0; i < 40; i++) {
+        let n = len(log.played);
+        assert(sound.play("late"), "a play with a jitter is accepted");
+        assert(len(log.played) == n, "... and waits");
+        let steps = 0;
+        while (len(log.played) == n && steps < 30) {
+            sound.update(0.005);
+            steps = steps + 1;
+        }
+        assert(len(log.played) == n + 1, "... and starts within its jitter: " + steps + " steps");
+        if (steps < first) { first = steps; }
+        if (steps > last) { last = steps; }
+        sound.update(11.0);
+    }
+    assert(first <= 4 && last >= 16 && last <= 21, "delays spread over 0 to 0.1 s: " + first + " .. " + last + " steps of 5 ms");
+    # stop() and mute() take away what waits
+    let n = len(log.played);
+    sound.play("late");
+    sound.stop("late");
+    sound.update(0.2);
+    sound.play("late");
+    sound.mute(true);
+    sound.mute(false);
+    sound.update(0.2);
+    assert(len(log.played) == n, "stop and mute drop the waiting plays");
+    print("vary: +-2 dB without pitch, none with vary_db 0, a jitter of 0.1 s, stop and mute\n");
+}
+
+fn kit_sound_no_engine() {
+    let keep = love.audio;
+    love.audio = null;
+    let sound = OrbitSound(kit_sound_table(), ".engine/fixtures/");
+    assert(!sound.play("bang") && sound.asked.bang == 1, "no engine: silent, counted");
+    assert(!sound.loop("hum"), "no loop either");
+    sound.stop("hum");
+    sound.duck(0.5, 1.0);
+    sound.prepare(["shot"]);
+    sound.update(0.1);
+    assert(sound.loaded == 0 && sound.voices_now() == 0, "nothing loaded");
+    love.audio = keep;
+    print("no engine: silent, no error\n");
+}
+
+fn main() {
+    let log = kit_sound_new_log();
+    love.audio = kit_sound_audio(log);
+    kit_sound_takes(log);
+    kit_sound_stacking(log);
+    kit_sound_priority(log);
+    kit_sound_place_pitch(log);
+    kit_sound_loops(log);
+    kit_sound_ducks(log);
+    kit_sound_missing(log);
+    kit_sound_vary(log);
+    kit_sound_no_engine();
+    print("OK\n");
+}

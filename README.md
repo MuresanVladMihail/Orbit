@@ -1,14 +1,18 @@
 # Orbit
 
-Orbit is a small game library for [CLove](https://github.com/MuresanVladMihail/CLove), written in [FH](https://github.com/MuresanVladMihail/FH). Group sprites, models and custom objects, animate a sheet, bind keys to actions and step a Box3D scene. Each object owns its methods, so `player.setVelocity(120, 0)` works without passing an extra argument.
+Orbit is a small game library for [CLove](https://github.com/MuresanVladMihail/CLove), written in [FH](https://github.com/MuresanVladMihail/FH). Use its plain FH modules for simulation and saves. Add sprites, screen scaling, text, sound and touch controls for 2D games, or step a Box3D scene. Each object owns its methods, so `player.setVelocity(120, 0)` works without passing an extra argument.
 
 This repository is the one home of Orbit. Games copy it from here at a commit they name, so every game, session and contributor works from the same source.
 
-[Browse the visual guide](index.html) · [Sunskip source](examples/2d/main.fh) · [Harbor source](examples/3d/main.fh) · [Licence: MIT](LICENSE)
+[Browse the visual guide](index.html) · [Reference](REFERENCE.md) · [Pulse source](examples/phone/main.fh) · [Sunskip source](examples/2d/main.fh) · [Harbor source](examples/3d/main.fh) · [Licence: MIT](LICENSE)
 
 [![Sunskip 2D with six stars over a bay](docs/flight.png)](examples/2d/main.fh)
 
 [![Harbor 3D with a rover and a lighthouse](docs/harbor.png)](examples/3d/main.fh)
+
+## New in 0.2.0
+
+[Pulse](examples/phone/) is a small example you can play with a keyboard, mouse or fingers. Move the square, press the orange button for a ripple and a sound, then leave the window. When you return, a fresh press resumes play. The square remembers its position across launches.
 
 ## Games made with Orbit
 
@@ -48,6 +52,7 @@ Use a CLove build with FH and the `love.*` API. Harbor also needs the `CLOVE_3D`
 CLOVE=/absolute/path/to/clove
 (cd examples/2d && "$CLOVE")
 (cd examples/3d && "$CLOVE")
+(cd examples/phone && "$CLOVE")
 ```
 
 All art is included. Python is optional and only used to rebuild the Harbor asset with `python3 examples/3d/build_harbor.py`.
@@ -56,14 +61,29 @@ All art is included. Python is optional and only used to rebuild the Harbor asse
 | --- | --- | --- |
 | Sunskip | Collect the six stars above the bay | WASD or arrows to fly, R to restart |
 | Harbor | Inspect a lighthouse and a physics-driven rover | A/D or arrows to orbit, Space to drop the rover, R to reset the view |
+| Pulse | Move, make a ripple and save your position | WASD, arrows or the left stick to move, Space or the right button to pulse or resume |
 
-Escape closes either example.
+Escape closes the examples on desktop. Set `ORBIT_PREVIEW=1` for a phone layout in Pulse on desktop. See [the phone guide](REFERENCE.md#pulse-on-desktop-and-ios) for the standalone iOS example, scripted test and development builds.
 
 ## Use it in your game
 
-Copy `orbit.fh`, `core.fh`, `sprites.fh` and `space.fh` into `packages/orbit/` under your game's directory and include `packages/orbit/orbit.fh` once. A 2D game can take only `core.fh` and `sprites.fh`. Note beside the copy which commit of this repository it came from, and do not edit the copied files in the game: send the change here instead, so every game gets it.
+Copy the files you need from one tag into `packages/orbit/` under your game's directory. Record the tag and commit beside the copy. Send fixes here so every game can pick them up.
 
-[The reference](REFERENCE.md) has a complete first program and every object: groups and time, controls, 2D motion and animation, 3D models and physics, and how to run the tests.
+| Goal | Include once | Files to copy |
+| --- | --- | --- |
+| Logic in plain FH | `packages/orbit/orbit_logic.fh` | That file and the files it lists |
+| 2D with touch, audio and saves | `packages/orbit/orbit_2d.fh` | All root FH files except `orbit.fh` and `space.fh` |
+| Original 2D and 3D interface | `packages/orbit/orbit.fh` | `orbit.fh`, `core.fh`, `sprites.fh` and `space.fh` |
+
+For the full set, include `orbit_2d.fh` followed by `space.fh`. A small game can still use just `core.fh` and `sprites.fh`.
+
+[The reference](REFERENCE.md) includes a first program, runnable examples and [verification commands](REFERENCE.md#verification). To build locally and run the plain FH tests, use a local CLove checkout with the pinned revision available.
+
+```sh
+CLOVE_REPO=/path/to/CLove tools/engine.sh
+tools/check.sh
+tools/shot.sh pulse-test.png 5 GAME=examples/phone ORBIT_PREVIEW=1
+```
 
 ## Where Orbit came from
 

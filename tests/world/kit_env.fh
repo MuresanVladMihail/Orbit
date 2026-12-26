@@ -1,0 +1,56 @@
+# env.fh (env.fh) in plain fh: orbit_env, orbit_env_on,
+# orbit_env_int. FH cannot set a variable, so the test runs itself a second
+# time through the shell with variables set (ORBIT_KIT_ENV_CHILD=1 marks that
+# run; it prints nothing and fails with its exit code). Run from the project
+# folder, as tools/check.sh does.
+include "../../env.fh"
+
+# a name that nobody sets
+fn env_test_unset() { return "ORBIT_KIT_ENV_TEST_NOBODY_SETS_THIS_7151"; }
+
+# what the second run sees: the variables the first run gave it
+fn env_test_child() {
+    assert(orbit_env("ORBIT_KIT_ENV_WORD") == "hello", "a word comes as it is");
+    assert(orbit_env("ORBIT_KIT_ENV_EMPTY") == "", "set to nothing: \"\"");
+    assert(orbit_env(env_test_unset()) == "", "not set: \"\"");
+
+    assert(orbit_env_on("ORBIT_KIT_ENV_ONE") == true, "1 is on");
+    assert(orbit_env_on("ORBIT_KIT_ENV_WORD") == true, "a word is on");
+    assert(orbit_env_on("ORBIT_KIT_ENV_ZERO") == false, "0 is off");
+    assert(orbit_env_on("ORBIT_KIT_ENV_EMPTY") == false, "set to nothing is off");
+    assert(orbit_env_on(env_test_unset()) == false, "not set is off");
+
+    assert(orbit_env_int("ORBIT_KIT_ENV_N", 5) == 42, "a whole number");
+    assert(orbit_env_int("ORBIT_KIT_ENV_NEG", 5) == -17, "a negative number");
+    assert(orbit_env_int("ORBIT_KIT_ENV_ZERO", 5) == 0, "0 is a number, not `otherwise`");
+    let dec = orbit_env_int("ORBIT_KIT_ENV_DEC", 5);
+    assert(dec == 3 && type(dec) == "integer", "a decimal becomes a whole number: " + dec);
+    assert(orbit_env_int("ORBIT_KIT_ENV_WORD", 5) == 5, "a word: otherwise");
+    assert(orbit_env_int("ORBIT_KIT_ENV_EMPTY", 5) == 5, "set to nothing: otherwise");
+    assert(orbit_env_int(env_test_unset(), -1) == -1, "not set: otherwise");
+}
+
+fn main() {
+    if (orbit_env("ORBIT_KIT_ENV_CHILD") == "1") {
+        env_test_child();
+        return;
+    }
+
+    # this run: what is surely set, and what is surely not
+    let home = orbit_env("HOME");
+    assert(home != "" && home == os_getenv("HOME"), "HOME comes as os_getenv gives it");
+    assert(orbit_env(env_test_unset()) == "" && os_getenv(env_test_unset()) == null, "not set: \"\", not null");
+    assert(orbit_env_on(env_test_unset()) == false, "not set is off");
+    assert(orbit_env_int(env_test_unset(), 9) == 9, "not set: otherwise");
+    assert(orbit_env_on("HOME") == true, "a folder is on");
+    assert(orbit_env_int("HOME", 9) == 9, "a folder is no number");
+
+    # the second run, with variables set
+    let fh = ".engine/fh";
+    assert(io_filetype(fh) == "file", "run from the project folder: " + fh + " is missing");
+    let vars = "ORBIT_KIT_ENV_CHILD=1 ORBIT_KIT_ENV_WORD=hello ORBIT_KIT_ENV_EMPTY= ORBIT_KIT_ENV_ONE=1 " +
+               "ORBIT_KIT_ENV_ZERO=0 ORBIT_KIT_ENV_N=42 ORBIT_KIT_ENV_NEG=-17 ORBIT_KIT_ENV_DEC=3.7";
+    let ok = os_command(vars + " " + fh + " tests/world/kit_env.fh");
+    assert(ok == true, "the second run, with the variables set, failed (its error is above)");
+    print("OK\n");
+}

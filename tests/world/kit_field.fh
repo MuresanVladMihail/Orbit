@@ -1,0 +1,311 @@
+# OrbitField: the flood leads around walls to the nearest source, never into
+# a wall; a flood in slices equals a flood in one go; readers see only a
+# finished copy.
+include "../../orbit_logic.fh"
+
+# a grid from rows of letters: '#' is a wall (bits 3), 'g' has bit 16 only
+fn field_grid(rows) {
+    let h = len(rows);
+    let w = len(rows[0]);
+    let bits = [];
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            let c = string_substr(rows[y], x, 1);
+            if (c == "#") { append(bits, 3); }
+            elif (c == "g") { append(bits, 16); }
+            else { append(bits, 0); }
+        }
+    }
+    return OrbitGrid(w, h, bits, 16);
+}
+
+# steps to the nearest source for every tile, found the slow way: the whole
+# map is gone over again and again until nothing gets nearer
+fn slow_steps(g, mask, sources, limit) {
+    let n = g.w * g.h;
+    let d = [];
+    for (let i = 0; i < n; i++) { append(d, -1); }
+    for (let k = 0; k < len(sources); k++) { d[sources[k]] = 0; }
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (let ty = 0; ty < g.h; ty++) {
+            for (let tx = 0; tx < g.w; tx++) {
+                let i = ty * g.w + tx;
+                if (d[i] != 0 && (g.bits[i] & mask) == 0) {
+                    let best = -1;
+                    let near = [g.w, 0 - g.w, 1, -1];
+                    let ok = [ty + 1 < g.h, ty > 0, tx + 1 < g.w, tx > 0];
+                    for (let k = 0; k < 4; k++) {
+                        if (ok[k]) {
+                            let v = d[i + near[k]];
+                            if (v >= 0 && v < limit && (best < 0 || v + 1 < best)) { best = v + 1; }
+                        }
+                    }
+                    if (best >= 0 && (d[i] < 0 || best < d[i])) { d[i] = best; changed = true; }
+                }
+            }
+        }
+    }
+    return d;
+}
+
+# Every tile of a finished field against the slow way, and every rule of
+# dir(). Gives the number of tiles the flood reached.
+fn check_field(f, g, mask, sources, limit) {
+    let want = slow_steps(g, mask, sources, limit);
+    let step_x = [0, 1, 0, -1, 0];
+    let step_y = [0, 0, 1, 0, -1];
+    let reached = 0;
+    for (let ty = 0; ty < g.h; ty++) {
+        for (let tx = 0; tx < g.w; tx++) {
+            let x = tx * 16 + 8.0;
+            let y = ty * 16 + 8.0;
+            let n = f.steps(x, y);
+            let way = f.dir(x, y);
+            let where = "tile " + tx + ", " + ty + ": ";
+            assert(n == want[ty * g.w + tx], where + n + " steps, the slow way says " + want[ty * g.w + tx]);
+            assert(f.steps(tx * 16 + 0.0, ty * 16 + 15.9) == n && f.dir(tx * 16 + 15.9, ty * 16 + 0.0) == way,
+                   where + "the same everywhere in the tile");
+            if (n > 0) {
+                reached = reached + 1;
+                assert(way >= 1 && way <= 4, where + "a tile in reach has a way");
+                let nx = tx + step_x[way];
+                let ny = ty + step_y[way];
+                assert((g.tile_at(nx, ny) & mask) == 0, where + "the way points into a wall");
+                assert(f.steps(nx * 16 + 8.0, ny * 16 + 8.0) == n - 1, where + "the way leads one step nearer");
+                # ties: the first of right, down, left, up that is one step nearer
+                for (let k = 1; k < way; k++) {
+                    let ox = tx + step_x[k];
+                    let oy = ty + step_y[k];
+                    if (ox >= 0 && oy >= 0 && ox < g.w && oy < g.h) {
+                        assert(f.steps(ox * 16 + 8.0, oy * 16 + 8.0) != n - 1, where + "an earlier direction was as good");
+                    }
+                }
+            } else {
+                assert(way == 0, where + "a source or a tile out of reach has no way");
+                if (n == 0) { reached = reached + 1; }
+            }
+        }
+    }
+    return reached;
+}
+
+# walks from a place along dir() until it says 0; gives the steps walked
+fn follow(f, x, y) {
+    let steps = 0;
+    let way = f.dir(x, y);
+    while (way != 0 && steps < 10000) {
+        if (way == 1) { x = x + 16.0; }
+        elif (way == 2) { y = y + 16.0; }
+        elif (way == 3) { x = x - 16.0; }
+        else { y = y - 16.0; }
+        steps = steps + 1;
+        way = f.dir(x, y);
+    }
+    assert(f.steps(x, y) == 0, "the walk ends on a source");
+    return steps;
+}
+
+fn test_around_a_wall() {
+    #                 0123456789012345
+    let g = field_grid(["################",
+                      "#..............#",
+                      "#..#########...#",
+                      "#..#.......#...#",
+                      "#..#.......#...#",
+                      "#..#...#####...#",
+                      "#..............#",
+                      "#.....g........#",
+                      "################"]);
+    let f = OrbitField(g, 1);
+    assert(!f.ready, "not ready before the first swap");
+    assert(f.dir(24.0, 24.0) == 0 && f.steps(24.0, 24.0) == -1, "nothing to read before the first swap");
+    assert(f.step(600, 48), "a field that was never started is done");
+    let source = [3 * 16 + 9];              # tile 9, 3: in the pocket behind the wall
+    f.start(source);
+    assert(!f.ready && f.dir(24.0, 24.0) == 0, "starting shows nothing yet");
+    assert(f.step(100000, 48), "one big slice finishes the flood");
+    assert(f.step(100000, 48) && f.step(1, 1), "and afterwards it stays done");
+    assert(f.steps(24.0, 24.0) == -1, "readers do not see the copy that is being filled");
+    f.swap();
+    assert(f.ready, "ready after the swap");
+    let reached = check_field(f, g, 1, source, 48);
+    assert(reached == 7 * 14 - 9 - 2 - 2 - 6, "every free tile is reached: " + reached);
+    assert(f.steps(9 * 16 + 8.0, 3 * 16 + 8.0) == 0 && f.dir(9 * 16 + 8.0, 3 * 16 + 8.0) == 0, "the source gives 0");
+    assert(f.dir(8.0, 8.0) == 0 && f.steps(8.0, 8.0) == -1, "a wall has no way");
+    assert(f.dir(-5.0, 20.0) == 0 && f.steps(20.0, -5.0) == -1 && f.dir(9999.0, 20.0) == 0 && f.steps(20.0, 9999.0) == -1,
+           "outside the map there is no way");
+    # tile 9, 1 is two tiles above the source, with the wall between: the way
+    # goes right around the wall (3 + 5 steps), back along the bottom (6) and
+    # in through the gap (2 + 3 + 1)
+    assert(f.steps(9 * 16 + 8.0, 1 * 16 + 8.0) == 20, "around the wall: " + f.steps(9 * 16 + 8.0, 1 * 16 + 8.0));
+    assert(follow(f, 9 * 16 + 8.0, 1 * 16 + 8.0) == 20, "following dir() takes exactly steps() steps");
+    # from every tile in reach
+    for (let ty = 0; ty < g.h; ty++) {
+        for (let tx = 0; tx < g.w; tx++) {
+            let n = f.steps(tx * 16 + 8.0, ty * 16 + 8.0);
+            if (n >= 0) { assert(follow(f, tx * 16 + 8.0, ty * 16 + 8.0) == n, "from tile " + tx + ", " + ty); }
+        }
+    }
+    # the mask decides: bit 16 ('g') is no wall for mask 1 ...
+    assert(f.steps(6 * 16 + 8.0, 7 * 16 + 8.0) > 0, "a tile with another bit is free ground");
+    # ... and is one for mask 17
+    let crawl = OrbitField(g, 17);
+    crawl.start(source);
+    crawl.step(100000, 48);
+    crawl.swap();
+    assert(crawl.steps(6 * 16 + 8.0, 7 * 16 + 8.0) == -1 && check_field(crawl, g, 17, source, 48) == reached - 1,
+           "with its bit in the mask it is a wall");
+}
+
+fn test_slices() {
+    let rng = OrbitRandom(77);
+    # a big room with walls by chance
+    let w = 60;
+    let h = 44;
+    let bits = [];
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            if (x < 2 || y < 2 || x >= w - 2 || y >= h - 2 || rng.below(100) < 28) { append(bits, 3); }
+            else { append(bits, 0); }
+        }
+    }
+    let g = OrbitGrid(w, h, bits, 16);
+    let sources = [];
+    while (len(sources) < 3) {
+        let i = rng.below(w * h);
+        if (bits[i] == 0) { append(sources, i); }
+    }
+    let whole = OrbitField(g, 1);
+    whole.start(sources);
+    assert(whole.step(1000000, 48), "one go");
+    whole.swap();
+    let reached = check_field(whole, g, 1, sources, 48);
+    assert(reached > 800, "the flood got somewhere: " + reached);
+
+    # the same flood in slices of 7 tiles
+    let sliced = OrbitField(g, 1);
+    sliced.start(sources);
+    let slices = 1;
+    while (!sliced.step(7, 48)) { slices = slices + 1; }
+    assert(slices == tointeger((reached + 6) / 7), "a slice visits at most its budget: " + slices + " slices for " + reached);
+    sliced.swap();
+    # and with the sources in another order, in slices of 600
+    let turned = OrbitField(g, 1);
+    turned.start([sources[2], sources[0], sources[1], sources[0]]);
+    let big_slices = 1;
+    while (!turned.step(600, 48)) { big_slices = big_slices + 1; }
+    assert(big_slices == tointeger((reached + 599) / 600), "slices of 600: " + big_slices);
+    turned.swap();
+    for (let ty = 0; ty < h; ty++) {
+        for (let tx = 0; tx < w; tx++) {
+            let x = tx * 16 + 8.0;
+            let y = ty * 16 + 8.0;
+            assert(sliced.dir(x, y) == whole.dir(x, y) && sliced.steps(x, y) == whole.steps(x, y),
+                   "slices of 7 differ from one go at tile " + tx + ", " + ty);
+            assert(turned.dir(x, y) == whole.dir(x, y) && turned.steps(x, y) == whole.steps(x, y),
+                   "another order of the sources differs at tile " + tx + ", " + ty);
+        }
+    }
+
+    # the limit: nothing further than that many steps
+    let near = OrbitField(g, 1);
+    near.start(sources);
+    while (!near.step(50, 9)) {}
+    near.swap();
+    let within = check_field(near, g, 1, sources, 9);
+    let most = 0;
+    for (let ty = 0; ty < h; ty++) {
+        for (let tx = 0; tx < w; tx++) {
+            let n = near.steps(tx * 16 + 8.0, ty * 16 + 8.0);
+            if (n > most) { most = n; }
+            if (n >= 0) { assert(n == whole.steps(tx * 16 + 8.0, ty * 16 + 8.0), "within the limit the steps are the same"); }
+        }
+    }
+    assert(most == 9 && within < reached && within > 30, "limit 9: " + within + " tiles, at most " + most + " steps");
+
+    # A field that is used again and again: readers keep the finished copy
+    # while the next flood runs, and each new flood forgets the one before.
+    let f = OrbitField(g, 1);
+    let first = [sources[0]];
+    let second = [sources[1]];
+    f.start(first);
+    while (!f.step(600, 48)) {}
+    f.swap();
+    let x0 = (sources[0] % w) * 16 + 8.0;
+    let y0 = tointeger(sources[0] / w) * 16 + 8.0;
+    let x1 = (sources[1] % w) * 16 + 8.0;
+    let y1 = tointeger(sources[1] / w) * 16 + 8.0;
+    assert(f.steps(x0, y0) == 0, "the first flood is read");
+    let before = f.steps(x1, y1);
+    f.start(second);
+    f.step(40, 48);
+    assert(f.steps(x0, y0) == 0 && f.steps(x1, y1) == before, "a running flood changes nothing for readers");
+    while (!f.step(40, 48)) {}
+    assert(f.steps(x0, y0) == 0 && f.steps(x1, y1) == before, "nor does a finished one, before the swap");
+    f.swap();
+    assert(f.steps(x1, y1) == 0 && f.dir(x1, y1) == 0, "after the swap the second flood is read");
+    check_field(f, g, 1, second, 48);
+    for (let round = 0; round < 6; round++) {
+        # walls change between floods; the next flood sees them
+        let i = rng.below(w * h);
+        g.set(i % w, tointeger(i / w), 1, round % 2 == 0);
+        let from = [sources[round % 3]];
+        g.set(from[0] % w, tointeger(from[0] / w), 1, false);
+        f.start(from);
+        while (!f.step(600, 48)) {}
+        f.swap();
+        check_field(f, g, 1, from, 48);
+    }
+    # a flood that was started and thrown away
+    f.start(first);
+    f.step(100, 48);
+    f.start(second);
+    while (!f.step(600, 48)) {}
+    f.swap();
+    check_field(f, g, 1, second, 48);
+    # no sources: done at once, and after the swap nothing leads anywhere
+    f.start([]);
+    assert(f.step(600, 48), "a flood without sources is done");
+    f.swap();
+    assert(f.ready && f.dir(x1, y1) == 0 && f.steps(x1, y1) == -1 && f.steps(x0, y0) == -1, "an empty field");
+}
+
+fn test_no_border() {
+    # a grid without walls around it: the edge is a wall, nothing wraps round
+    # from the end of one row to the start of the next
+    let g = field_grid(["......",
+                      ".####.",
+                      "......",
+                      "......"]);
+    let f = OrbitField(g, 1);
+    let source = [0, 9999, -3];             # sources outside are skipped
+    f.start(source);
+    while (!f.step(5, 48)) {}
+    f.swap();
+    assert(check_field(f, g, 1, [0], 48) == 20, "all 20 free tiles");
+    assert(f.steps(5 * 16 + 8.0, 8.0) == 5 && f.steps(8.0, 16 + 8.0) == 1, "rows do not wrap");
+    assert(f.steps(5 * 16 + 8.0, 3 * 16 + 8.0) == 8 && follow(f, 5 * 16 + 8.0, 3 * 16 + 8.0) == 8, "to the far corner");
+    # no garbage while it runs
+    gc();
+    gc_pause(true);
+    let before = gc_info();
+    for (let round = 0; round < 50; round++) {
+        f.start(source);
+        while (!f.step(5, 48)) {}
+        f.swap();
+        f.dir(40.0, 40.0);
+        f.steps(40.0, 40.0);
+    }
+    let after = gc_info();
+    gc_pause(false);
+    assert(after == before, "start, step, swap, dir and steps make no garbage: " + (after - before) + " bytes");
+}
+
+fn main() {
+    test_around_a_wall();
+    test_slices();
+    test_no_border();
+    print("OK\n");
+}

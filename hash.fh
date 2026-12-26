@@ -1,0 +1,195 @@
+# ============================================================================
+#  OrbitHash -- who is near a place? A grid of cells over a list of things.
+#
+#    let hash = OrbitHash(w, h, cell)   w, h: size of the ground in pixels;
+#                                       cell: pixels per cell (32)
+#    hash.rebuild(list, count)   list: array of maps with x, y. Only the first
+#                                `count` are taken (default: all). The hash
+#                                notes each thing and its place in arrays of
+#                                its own that it fills again every time
+#                                (`head`, `next` and four more): no garbage.
+#                                Aim: 200 things in under 35 microseconds.
+#    hash.near(x, y, r, out) -> n
+#                                puts every thing whose place is within r px
+#                                of x, y into out[0 .. n-1] (the maps
+#                                themselves) and gives n. `out` belongs to the
+#                                caller and is used again; it is not shortened.
+#                                The order is the order of the cells, then of
+#                                the list, so it is the same on every machine.
+#    hash.push(i, reach) -> n    for the thing list[i]: looks at its
+#                                neighbours within `reach` px (at most the
+#                                first 8 found) and writes into the thing
+#                                `px`, `py`: the sum of the directions away
+#                                from them, each weighted (reach - d) / reach,
+#                                the whole not longer than 1. Two things on
+#                                exactly the same place are pushed apart along
+#                                x by their place in the list. Gives the
+#                                number of neighbours used. No new map, no
+#                                new array.
+#
+#  The hash answers for the moment of the last rebuild(), near() and push()
+#  alike: a thing that has moved since is found where it was then, and one
+#  that has left the list since is still given. So the answer does not depend
+#  on who has already moved in this tick. Whoever needs the places of this
+#  very moment asks with a few pixels more and tests what it gets.
+#  A thing outside the ground counts for the cell at the edge.
+# ============================================================================
+fn OrbitHash(w, h, cell=32) {
+    let hash = {"w": w, "h": h, "cell": cell, "count": 0};
+    let cols = tointeger(w / cell);
+    if (cols * cell < w) { cols = cols + 1; }
+    if (cols < 1) { cols = 1; }
+    let rows = tointeger(h / cell);
+    if (rows * cell < h) { rows = rows + 1; }
+    if (rows < 1) { rows = 1; }
+    let head = [];                      # per cell: the first thing in it, or -1
+    for (let i = 0; i < cols * rows; i++) { append(head, -1); }
+    let next = [];                      # per thing: the next one in its cell, or -1
+    let cell_of = [];                   # per thing: its cell
+    let xs = [];                        # per thing: its place at the rebuild
+    let ys = [];
+    let items = [];                     # per thing: the thing
+
+    hash.rebuild = fn(list, count=null) {
+        if (count == null) { count = len(list); }
+        let heads = head;
+        let cells = cell_of;
+        # empty only the cells that were used: the ground can be big
+        let old = hash.count;
+        for (let i = 0; i < old; i++) { heads[cells[i]] = -1; }
+        let nexts = next;
+        let px = xs;
+        let py = ys;
+        let things = items;
+        let size = cell;
+        let width = cols;
+        let last_col = cols - 1;
+        let last_row = rows - 1;
+        # from the last to the first, so that every cell is in list order
+        let i = count - 1;
+        while (i >= 0) {
+            let t = list[i];
+            let x = t.x;
+            let y = t.y;
+            let cx = tointeger(x / size);
+            if (cx < 0) { cx = 0; } elif (cx > last_col) { cx = last_col; }
+            let cy = tointeger(y / size);
+            if (cy < 0) { cy = 0; } elif (cy > last_row) { cy = last_row; }
+            let c = cy * width + cx;
+            things[i] = t;
+            px[i] = x;
+            py[i] = y;
+            cells[i] = c;
+            nexts[i] = heads[c];
+            heads[c] = i;
+            i = i - 1;
+        }
+        # let go of things that are no longer in the list
+        for (let k = count; k < old; k++) { things[k] = null; }
+        hash.count = count;
+    };
+
+    hash.near = fn(x, y, r, out) {
+        let heads = head;
+        let nexts = next;
+        let px = xs;
+        let py = ys;
+        let things = items;
+        let width = cols;
+        let cx0 = tointeger((x - r) / cell);
+        if (cx0 < 0) { cx0 = 0; } elif (cx0 >= width) { cx0 = width - 1; }
+        let cx1 = tointeger((x + r) / cell);
+        if (cx1 < 0) { cx1 = 0; } elif (cx1 >= width) { cx1 = width - 1; }
+        let cy0 = tointeger((y - r) / cell);
+        if (cy0 < 0) { cy0 = 0; } elif (cy0 >= rows) { cy0 = rows - 1; }
+        let cy1 = tointeger((y + r) / cell);
+        if (cy1 < 0) { cy1 = 0; } elif (cy1 >= rows) { cy1 = rows - 1; }
+        let r2 = r * r;
+        let n = 0;
+        let span = cx1 - cx0;
+        let c = cy0 * width + cx0;
+        let stop = cy1 * width + cx0;
+        while (c <= stop) {
+            let c_end = c + span;
+            for (let k = c; k <= c_end; k++) {
+                let i = heads[k];
+                while (i >= 0) {
+                    let dx = px[i] - x;
+                    let dy = py[i] - y;
+                    if (dx * dx + dy * dy <= r2) {
+                        out[n] = things[i];
+                        n = n + 1;
+                    }
+                    i = nexts[i];
+                }
+            }
+            c = c + width;
+        }
+        return n;
+    };
+
+    hash.push = fn(i, reach) {
+        if (i < 0 || i >= hash.count) { return 0; }
+        let heads = head;
+        let nexts = next;
+        let px = xs;
+        let py = ys;
+        let width = cols;
+        let x = px[i];
+        let y = py[i];
+        let cx0 = tointeger((x - reach) / cell);
+        if (cx0 < 0) { cx0 = 0; } elif (cx0 >= width) { cx0 = width - 1; }
+        let cx1 = tointeger((x + reach) / cell);
+        if (cx1 < 0) { cx1 = 0; } elif (cx1 >= width) { cx1 = width - 1; }
+        let cy0 = tointeger((y - reach) / cell);
+        if (cy0 < 0) { cy0 = 0; } elif (cy0 >= rows) { cy0 = rows - 1; }
+        let cy1 = tointeger((y + reach) / cell);
+        if (cy1 < 0) { cy1 = 0; } elif (cy1 >= rows) { cy1 = rows - 1; }
+        let r2 = reach * reach;
+        let sx = 0.0;
+        let sy = 0.0;
+        let n = 0;
+        let span = cx1 - cx0;
+        let c = cy0 * width + cx0;
+        let stop = cy1 * width + cx0;
+        while (c <= stop && n < 8) {
+            let k = c;
+            let c_end = c + span;
+            while (k <= c_end && n < 8) {
+                let j = heads[k];
+                while (j >= 0 && n < 8) {
+                    if (j != i) {
+                        let dx = x - px[j];
+                        let dy = y - py[j];
+                        let d2 = dx * dx + dy * dy;
+                        if (d2 < r2) {
+                            if (d2 > 0) {
+                                let d = math_sqrt(d2);
+                                let weight = (reach - d) / (reach * d);
+                                sx = sx + dx * weight;
+                                sy = sy + dy * weight;
+                            }
+                            elif (i < j) { sx = sx - 1.0; }
+                            else { sx = sx + 1.0; }
+                            n = n + 1;
+                        }
+                    }
+                    j = nexts[j];
+                }
+                k = k + 1;
+            }
+            c = c + width;
+        }
+        let long2 = sx * sx + sy * sy;
+        if (long2 > 1.0) {
+            let long = math_sqrt(long2);
+            sx = sx / long;
+            sy = sy / long;
+        }
+        let t = items[i];
+        t.px = sx;
+        t.py = sy;
+        return n;
+    };
+    return hash;
+}

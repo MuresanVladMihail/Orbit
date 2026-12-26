@@ -1,0 +1,157 @@
+# ============================================================================
+#  OrbitTilemap -- a big floor drawn as a few static batches ("chunks").
+#
+#  The map is cut into chunks of `chunk` x `chunk` tiles. A
+#  chunk is built the first time it is seen: the painter is called for each of
+#  its tiles and puts frames into the chunk's batch. After that drawing a
+#  chunk is one engine call.
+#
+#    let floor = OrbitTilemap(atlas, w, h, chunk, tile)
+#                        w, h in tiles; chunk: tiles per side (16);
+#                        tile: pixels per tile (default 16)
+#    floor.set_painter(fn(tx, ty, put) { ... })
+#                        called once per tile of a chunk, row by row.
+#                        put(frame, x, y, flip) adds a frame with its top-left
+#                        (minus the frame's ox, oy) at the map pixel x, y;
+#                        flip is optional. Frames may reach over the tile's
+#                        border; what is put later lies on top.
+#    floor.draw(x, y, w, h)   draw the chunks that touch this rectangle of map
+#                        pixels. At most `floor.budget` chunks (default 4)
+#                        are built per call; the rest wait one picture.
+#    floor.redo(tx, ty)  the chunk with this tile is built again next time
+#    floor.redo_all()
+#    floor.built         how many chunks exist (built and not waiting for a
+#                        redo)
+#
+#  The engine cannot change one sprite of a batch: redo builds
+#  the whole chunk again.
+#
+#  How it is done:
+#  - put() with flip mirrors the frame inside its own box: its top-left stays
+#    where it is (a tile stays in its cell).
+#  - A chunk draws what its own tiles put, also where that reaches over the
+#    chunk's border; two chunks overlap there in the order of drawing (rows
+#    of chunks from the top, each row from the left).
+#  - A chunk that waits for its first build is not drawn in that picture: a
+#    rectangle with more new chunks than `budget` has holes for a picture or
+#    two. Whoever must not show that sets floor.budget high for the first
+#    draw. A chunk that waits after redo() is drawn as it was.
+#  - set_painter() does redo_all(). Chunks outside the map do not exist; a
+#    chunk whose painter put nothing costs nothing to draw.
+#  - draw() draws at map pixels through the transform that is set, with the
+#    shader and the blend mode that are set. The engine draws a batch times
+#    the batch's own colour (white here), not times love.graphics.setColor.
+#  - One chunk of 16 x 16 tiles with one frame per tile is built in about
+#    0.1 ms; its batch has exactly the size of what was put.
+# ============================================================================
+fn OrbitTilemap(atlas, w, h, chunk=16, tile=16) {
+    let floor = {"built": 0, "budget": 4};
+    assert(w > 0 && h > 0 && chunk > 0 && tile > 0, "tilemap: w, h, chunk and tile must be above 0");
+    let image = atlas.image;
+    let map_w = w;                      # tiles
+    let map_h = h;
+    let chunks_w = tointeger((w + chunk - 1) / chunk);
+    let chunks_h = tointeger((h + chunk - 1) / chunk);
+    let side = chunk * tile;            # pixels per chunk
+    let painter = null;
+    # by chunk (index cy * chunks_w + cx)
+    let batches = [];                   # the batch, null before the first build
+    let sizes = [];                     # how many sprites that batch can hold
+    let counts = [];                    # how many it holds
+    let fresh = [];                     # true: built and not asked to be redone
+    for (let i = 0; i < chunks_w * chunks_h; i++) {
+        append(batches, null);
+        append(sizes, 0);
+        append(counts, 0);
+        append(fresh, false);
+    }
+    # what the painter put for the chunk that is being built
+    let put_q = [];
+    let put_x = [];
+    let put_y = [];
+    let put_sx = [];
+    let puts = 0;
+
+    let put = fn(frame, x, y, flip=false) {
+        let i = puts;
+        puts = i + 1;
+        if (flip) {
+            put_x[i] = x - frame.ox + frame.w;
+            put_sx[i] = -1;
+        } else {
+            put_x[i] = x - frame.ox;
+            put_sx[i] = 1;
+        }
+        put_y[i] = y - frame.oy;
+        put_q[i] = frame.q;
+    };
+
+    let build = fn(cx, cy) {
+        let ci = cy * chunks_w + cx;
+        puts = 0;
+        let x1 = math_min((cx + 1) * chunk, map_w);
+        let y1 = math_min((cy + 1) * chunk, map_h);
+        for (let ty = cy * chunk; ty < y1; ty++) {
+            for (let tx = cx * chunk; tx < x1; tx++) { painter(tx, ty, put); }
+        }
+        let n = puts;
+        let batch = batches[ci];
+        if (n > sizes[ci]) {
+            batch = love.graphics.newSpriteBatch(image, n);
+            batches[ci] = batch;
+            sizes[ci] = n;
+        } elif (batch != null) {
+            love.graphics.batch.clear(batch);
+        }
+        let add = love.graphics.batch.add;
+        for (let i = 0; i < n; i++) {
+            add(batch, put_q[i], put_x[i], put_y[i], 0, put_sx[i], 1);
+            put_q[i] = null;            # the scratch list keeps no quad alive
+        }
+        counts[ci] = n;
+        if (!fresh[ci]) { floor.built = floor.built + 1; }
+        fresh[ci] = true;
+    };
+
+    floor.set_painter = fn(new_painter) {
+        painter = new_painter;
+        floor.redo_all();
+    };
+
+    floor.draw = fn(x, y, w, h) {
+        if (painter == null || w <= 0 || h <= 0) { return; }
+        if (x + w <= 0 || y + h <= 0 || x >= chunks_w * side || y >= chunks_h * side) { return; }
+        let cx0 = orbit_clamp(orbit_floor(x * 1.0 / side), 0, chunks_w - 1);
+        let cy0 = orbit_clamp(orbit_floor(y * 1.0 / side), 0, chunks_h - 1);
+        let cx1 = orbit_clamp(orbit_floor((x + w - 1) * 1.0 / side), 0, chunks_w - 1);
+        let cy1 = orbit_clamp(orbit_floor((y + h - 1) * 1.0 / side), 0, chunks_h - 1);
+        let budget = floor.budget;
+        let draw = love.graphics.draw;
+        for (let cy = cy0; cy <= cy1; cy++) {
+            let ci = cy * chunks_w + cx0;
+            for (let cx = cx0; cx <= cx1; cx++) {
+                if (!fresh[ci] && budget > 0) {
+                    budget = budget - 1;
+                    build(cx, cy);
+                }
+                if (counts[ci] > 0) { draw(batches[ci], 0, 0); }
+                ci = ci + 1;
+            }
+        }
+    };
+
+    floor.redo = fn(tx, ty) {
+        if (tx < 0 || ty < 0 || tx >= map_w || ty >= map_h) { return; }
+        let ci = tointeger(ty / chunk) * chunks_w + tointeger(tx / chunk);
+        if (fresh[ci]) {
+            fresh[ci] = false;
+            floor.built = floor.built - 1;
+        }
+    };
+
+    floor.redo_all = fn() {
+        for (let i = 0; i < len(fresh); i++) { fresh[i] = false; }
+        floor.built = 0;
+    };
+    return floor;
+}

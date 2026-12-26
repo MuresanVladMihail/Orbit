@@ -1,0 +1,294 @@
+# OrbitScreen (screen.fh) with the stand-in engine of
+# love.fh: everything that needs no picture. Sizes, scale and bars for the
+# window shapes 960x540, 1440x900, 1206x603, 1024x768, 1600x540 and many
+# more, pixel_perfect, the safe area, to_virtual / to_world, and the numbers
+# handed to the engine by scissor, begin_scene and present.
+include "love.fh"
+include "../../orbit_2d.fh"
+
+# a platform whose safe area is the window, until set_area(a) makes it `a`
+# (window pixels, or anything else: null, [], ...)
+fn screen_test_platform() {
+    let p = OrbitPlatform("desktop");
+    let s = {"area": null, "set": false};
+    p.safe_area = fn() {
+        if (!s.set) { return [0, 0, HEADLESS.window[0], HEADLESS.window[1]]; }
+        return s.area;
+    };
+    p.set_area = fn(a) {
+        s.area = a;
+        s.set = true;
+    };
+    return p;
+}
+
+# The engine functions the screen calls, replaced by ones that write down.
+fn screen_test_spy() {
+    let spy = {"canvases": [], "scissors": [], "translates": [], "draws": [], "blends": []};
+    love.graphics.newCanvas = fn(w, h) {
+        let c = {"what": "canvas", "w": w, "h": h};
+        append(spy.canvases, c);
+        return c;
+    };
+    love.graphics.setScissor = fn(x=null, y=null, w=null, h=null) {
+        if (x == null) { append(spy.scissors, []); } else { append(spy.scissors, [x, y, w, h]); }
+    };
+    love.graphics.translate = fn(x, y) { append(spy.translates, [x, y]); };
+    love.graphics.draw = fn(what, x=0, y=0, r=0, sx=1, sy=1) { append(spy.draws, [what, x, y, sx, sy]); };
+    love.graphics.setBlendMode = fn(mode) { append(spy.blends, mode); };
+    spy.forget = fn() {
+        spy.canvases = [];
+        spy.scissors = [];
+        spy.translates = [];
+        spy.draws = [];
+        spy.blends = [];
+    };
+    return spy;
+}
+
+fn screen_test_near(a, b, what) {
+    assert(math_abs(a - b) < 0.000001, what + ": " + a + ", not " + b);
+}
+
+fn screen_test_same(got, want, what) {
+    assert(orbit_same(got, want) == "", what + ": " + json_stringify(got) + ", not " + json_stringify(want));
+}
+
+# [window w, h, picture w, scale, ox, oy]
+fn screen_test_shapes() {
+    return [[960, 540, 480, 2.0, 0, 0],
+            [1440, 900, 480, 3.0, 0, 45],
+            [1206, 603, 540, 603.0 / 270.0, 0, 0],
+            [1024, 768, 480, 1024.0 / 480.0, 0, 96],
+            [1600, 540, 600, 2.0, 200, 0],
+            [1280, 720, 480, 1280.0 / 480.0, 0, 0],
+            [2622, 1206, 587, 1206.0 / 270.0, 0, 0],
+            [480, 270, 480, 1.0, 0, 0],
+            [481, 271, 480, 481.0 / 480.0, 0, 0],
+            [1024, 498, 555, 498.0 / 270.0, 0, 0]];
+}
+
+# the picture always lies inside the window, centred, with whole bars
+fn screen_test_inside(screen, ww, wh, what) {
+    let pw = orbit_round(screen.w * screen.scale);
+    let ph = orbit_round(screen.h * screen.scale);
+    assert(screen.ox >= 0 && screen.oy >= 0, what + ": the picture starts at " + screen.ox + ", " + screen.oy);
+    assert(screen.ox + pw <= ww && screen.oy + ph <= wh, what + ": the picture ends past the window");
+    let right = ww - pw - screen.ox;
+    let below = wh - ph - screen.oy;
+    assert(right - screen.ox >= 0 && right - screen.ox <= 1, what + ": bars left " + screen.ox + ", right " + right);
+    assert(below - screen.oy >= 0 && below - screen.oy <= 1, what + ": bars above " + screen.oy + ", below " + below);
+    assert(type(screen.ox) == "integer" && type(screen.oy) == "integer", what + ": whole window pixels");
+}
+
+fn screen_test_sizes(spy) {
+    HEADLESS.window = [960, 540];
+    spy.forget();
+    let screen = OrbitScreen(screen_test_platform(), null);
+    assert(screen.w == 480 && screen.h == 270 && screen.scale == 2.0 && screen.ox == 0 && screen.oy == 0,
+           "made at the window's size");
+    assert(len(spy.canvases) == 2, "two canvases");
+    screen_test_same([spy.canvases[0].w, spy.canvases[0].h, spy.canvases[1].w, spy.canvases[1].h],
+                     [482, 272, 480, 270], "the scene canvas has a spare pixel on each side, the HUD none");
+    assert(screen.scene == spy.canvases[0], "screen.scene is the scene canvas");
+
+    let shapes = screen_test_shapes();
+    for (let i = 0; i < len(shapes); i++) {
+        let s = shapes[i];
+        let what = s[0] + "x" + s[1];
+        spy.forget();
+        let before = screen.w;
+        screen.resize(s[0], s[1]);
+        assert(screen.w == s[2] && screen.h == 270, what + ": a picture of " + screen.w + " x " + screen.h);
+        screen_test_near(screen.scale, s[3], what + ": scale");
+        assert(screen.ox == s[4] && screen.oy == s[5], what + ": the picture at " + screen.ox + ", " + screen.oy);
+        screen_test_inside(screen, s[0], s[1], what);
+        if (before == screen.w) {
+            assert(len(spy.canvases) == 0, what + ": the same width keeps the canvases");
+        } else {
+            assert(len(spy.canvases) == 2 && spy.canvases[0].w == screen.w + 2 && spy.canvases[1].w == screen.w,
+                   what + ": new canvases for the new width");
+        }
+    }
+
+    # many windows: the rule of the table, and always inside and centred
+    for (let ww = 300; ww <= 3000; ww = ww + 37) {
+        for (let wh = 200; wh <= 1700; wh = wh + 29) {
+            let what = ww + "x" + wh;
+            screen.resize(ww, wh);
+            assert(screen.h == 270 && screen.w >= 480 && screen.w <= 600, what + ": picture width " + screen.w);
+            if (ww * 270 >= wh * 480) {
+                screen_test_near(screen.scale, wh / 270.0, what + ": the height fits");
+                if (screen.w < 600) { assert(screen.w == tointeger(ww * 270 / wh), what + ": the width shows more"); }
+            } else {
+                assert(screen.w == 480, what + ": narrow: 480");
+                screen_test_near(screen.scale, ww / 480.0, what + ": the width fits");
+            }
+            screen_test_inside(screen, ww, wh, what);
+        }
+    }
+    let size = screen.w;
+    screen.resize(0, 500);
+    screen.resize(500, 0);
+    assert(screen.w == size, "a window of no size changes nothing");
+
+    # other options
+    let small = OrbitScreen(screen_test_platform(), {"base_w": 320, "base_h": 180, "max_w": 400, "bars": [9, 9, 9]});
+    small.resize(1280, 720);
+    assert(small.w == 320 && small.h == 180 && small.scale == 4.0, "a picture of 320 x 180");
+    small.resize(1600, 720);
+    assert(small.w == 400 && small.ox == 0, "up to max_w 400");
+    small.resize(3000, 720);
+    assert(small.w == 400 && small.ox == 700, "wider: bars left and right");
+}
+
+fn screen_test_pixel_perfect() {
+    HEADLESS.window = [960, 540];
+    let screen = OrbitScreen(screen_test_platform(), {"pixel_perfect": true});
+    assert(screen.pixel_perfect == true, "the option");
+    # [window w, h, scale, ox, oy]
+    let shapes = [[960, 540, 2.0, 0, 0], [1440, 900, 3.0, 0, 45], [1206, 603, 2.0, 123, 31],
+                  [1024, 768, 2.0, 32, 114], [1600, 540, 2.0, 320, 0],
+                  [400, 200, 1.0, -40, -35]];      # below 480 x 270: scale 1, the middle is shown
+    for (let i = 0; i < len(shapes); i++) {
+        let s = shapes[i];
+        let what = "pixel perfect " + s[0] + "x" + s[1];
+        screen.resize(s[0], s[1]);
+        assert(screen.w == 480 && screen.scale == s[2] && screen.ox == s[3] && screen.oy == s[4],
+               what + ": " + screen.w + " wide, scale " + screen.scale + ", at " + screen.ox + ", " + screen.oy);
+    }
+    # the options menu switches it off and calls resize
+    screen.pixel_perfect = false;
+    screen.resize(1206, 603);
+    assert(screen.w == 540 && screen.ox == 0, "switched off");
+}
+
+fn screen_test_safe() {
+    let p = screen_test_platform();
+    HEADLESS.window = [960, 540];
+    let screen = OrbitScreen(p, null);
+    screen_test_same(screen.safe, {"x": 0, "y": 0, "w": 480, "h": 270}, "a desktop: the whole picture");
+
+    # a phone of 2622 x 1206 with a notch on the left and a bar below
+    p.set_area([186, 0, 2250, 1146]);
+    screen.resize(2622, 1206);
+    screen_test_same(screen.safe, {"x": 42, "y": 0, "w": 503, "h": 256}, "the phone's safe area");
+    # in window pixels the safe box lies inside the safe area
+    let k = screen.scale;
+    assert(screen.ox + screen.safe.x * k >= 186 && screen.ox + (screen.safe.x + screen.safe.w) * k <= 186 + 2250 + 0.01 &&
+           screen.oy + (screen.safe.y + screen.safe.h) * k <= 1146 + 0.01, "the box lies inside the area");
+
+    # a window with bars: the area is the window, the safe box the picture
+    p.set_area([0, 0, 1440, 900]);
+    screen.resize(1440, 900);
+    screen_test_same(screen.safe, {"x": 0, "y": 0, "w": 480, "h": 270}, "bars: the whole picture");
+    p.set_area([0, 100, 1440, 700]);
+    screen.resize(1440, 900);
+    screen_test_same(screen.safe, {"x": 0, "y": 19, "w": 480, "h": 232}, "an area that cuts into the picture");
+
+    # what says nothing useful: the whole picture
+    let useless = [null, [], [0, 0], [0, 0, 0, 0], [0, 0, -5, 100], [0, 0, 100, 100], "x"];
+    for (let i = 0; i < len(useless); i++) {
+        p.set_area(useless[i]);
+        screen.resize(1440, 900);
+        screen_test_same(screen.safe, {"x": 0, "y": 0, "w": 480, "h": 270}, "useless area " + json_stringify(useless[i]));
+    }
+    # the safe box is the same map: whoever holds it sees the change
+    let held = screen.safe;
+    p.set_area([186, 0, 2250, 1146]);
+    screen.resize(2622, 1206);
+    assert(held.x == 42, "screen.safe is changed in place");
+}
+
+fn screen_test_places() {
+    HEADLESS.window = [1440, 900];
+    let screen = OrbitScreen(screen_test_platform(), null);
+    screen_test_same(screen.to_virtual(0, 45), [0.0, 0.0], "the top-left of the picture");
+    screen_test_same(screen.to_virtual(1440, 855), [480.0, 270.0], "its bottom-right");
+    screen_test_same(screen.to_virtual(720, 450), [240.0, 135.0], "its middle");
+    screen_test_same(screen.to_virtual(0, 0), [0.0, -15.0], "in the bar above: outside the picture");
+    let camera = {"x": 100.5, "y": -20.0};
+    screen_test_same(screen.to_world(0, 45, camera), [100.5, -20.0], "to_world of the top-left");
+    screen_test_same(screen.to_world(1440, 855, camera), [580.5, 250.0], "to_world of the bottom-right");
+
+    screen.resize(1600, 540);
+    screen_test_same(screen.to_virtual(200, 0), [0.0, 0.0], "wide: the picture starts after the bar");
+    screen_test_same(screen.to_virtual(100, 540), [-50.0, 270.0], "in the bar on the left");
+    screen_test_same(screen.to_world(1400, 270, {"x": 0, "y": 0}), [600.0, 135.0], "to_world, wide");
+
+    screen.resize(1206, 603);
+    let v = screen.to_virtual(603, 301.5);
+    screen_test_near(v[0], 270.0, "a scale with decimals, x");
+    screen_test_near(v[1], 135.0, "a scale with decimals, y");
+}
+
+fn screen_test_engine(spy) {
+    HEADLESS.window = [1440, 900];
+    let screen = OrbitScreen(screen_test_platform(), null);
+
+    # scissor in the window: y counts from the bottom
+    spy.forget();
+    screen.scissor(0, 0, 480, 270);
+    screen.scissor(10, 20, 30, 40);
+    screen.scissor();
+    screen_test_same(spy.scissors, [[0, 45, 1440, 810], [30, 675, 90, 120], []], "scissor in the window");
+
+    # in the scene canvas: pixels of the picture, one spare pixel; y from the top
+    spy.forget();
+    screen.begin_scene({"x": 100.7, "y": -3.2});
+    screen.scissor(10, 20, 30, 40);
+    screen.end_scene();
+    screen_test_same(spy.translates, [[-99, 5]], "world pixel floor(camera) is canvas pixel 1, 1");
+    assert(len(spy.scissors) >= 2, "begin clears the cut");
+    let found = false;
+    for (let i = 0; i < len(spy.scissors); i++) {
+        if (orbit_same(spy.scissors[i], [11, 21, 30, 40]) == "") { found = true; }
+    }
+    assert(found, "scissor in the scene canvas: " + json_stringify(spy.scissors));
+    screen_test_same(spy.scissors[len(spy.scissors) - 1], [], "end_scene takes the cut away");
+
+    # the shake: its whole pixels move the canvas
+    spy.forget();
+    screen.begin_scene({"x": 100.7, "y": -3.2, "shake_x": 0.5, "shake_y": -1.0});
+    screen.end_scene();
+    screen_test_same(spy.translates, [[-100, 6]], "with a shake");
+
+    # in the HUD canvas: virtual pixels
+    spy.forget();
+    screen.begin_hud();
+    screen.scissor(10, 20, 30, 40);
+    screen.end_hud();
+    found = false;
+    for (let i = 0; i < len(spy.scissors); i++) {
+        if (orbit_same(spy.scissors[i], [10, 20, 30, 40]) == "") { found = true; }
+    }
+    assert(found, "scissor in the HUD canvas: " + json_stringify(spy.scissors));
+    spy.forget();
+    screen.scissor(0, 0, 480, 270);
+    screen_test_same(spy.scissors, [[0, 45, 1440, 810]], "after end_hud: the window again");
+
+    # present: the rest of the camera place in whole window pixels, cut to the picture
+    HEADLESS.window = [960, 540];
+    screen.resize(960, 540);
+    screen.begin_scene({"x": 100.7, "y": -3.2});
+    screen.end_scene();
+    spy.forget();
+    screen.present();
+    assert(len(spy.draws) == 2, "the scene, then the HUD");
+    screen_test_same([spy.draws[0][0], spy.draws[0][1], spy.draws[0][2], spy.draws[0][3]],
+                     [screen.scene, -3.0, -4.0, 2.0], "the scene: a rest of 0.7 and 0.8 at scale 2");
+    screen_test_same([spy.draws[1][1], spy.draws[1][2], spy.draws[1][3]], [0, 0, 2.0], "the HUD at the picture");
+    screen_test_same(spy.scissors[1], [0, 0, 960, 540], "cut to the picture");
+    screen_test_same(spy.blends, ["replace", "premultiplied", "alpha"], "blend modes, alpha at the end");
+    screen_test_same(spy.scissors[len(spy.scissors) - 1], [], "no cut after present");
+}
+
+fn main() {
+    let spy = screen_test_spy();
+    screen_test_sizes(spy);
+    screen_test_pixel_perfect();
+    screen_test_safe();
+    screen_test_places();
+    screen_test_engine(spy);
+    print("OK\n");
+}

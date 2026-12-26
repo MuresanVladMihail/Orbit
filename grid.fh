@@ -1,0 +1,400 @@
+# ============================================================================
+#  OrbitGrid -- square tiles with a whole number of bits each: what stops a
+#  body, and what lies between two points.
+#
+#    let g = OrbitGrid(w, h, bits, tile)   w, h in tiles; bits: array of w*h
+#                                          whole numbers, row by row (the grid
+#                                          keeps THIS array, it does not copy);
+#                                          tile: pixels per tile (default 16)
+#    g.w, g.h, g.tile, g.bits
+#    g.outside                 what at() answers outside the map (default: all
+#                              bits set, so nothing ever leaves the map)
+#
+#    g.at(x, y) -> bits        of the tile under the pixel place x, y
+#    g.tile_at(tx, ty) -> bits of the tile with those tile numbers
+#    g.set(tx, ty, bit, on)    set or clear `bit` in one tile
+#
+#    g.move(body, dx, dy, mask, rx, ry) -> bits touched
+#        body: any map with x, y: the middle of a box that is 2 * rx wide and
+#        2 * ry high, in pixels (5 and 3 for the feet of a figure). The box is handed
+#        in so that a thing needs no fields for it.
+#        Moves x by dx and tests, then y by dy and tests.
+#        A tile stops the body when (bits & mask) != 0. The body then ends
+#        touching the wall, never inside it, and still slides along the free
+#        axis. Writes body.x, body.y (decimals). Gives the bits (masked) of
+#        every tile that stopped it, 0 when nothing did.
+#        Keep each move within 8 px. A body that starts inside a
+#        wall (it should never) is not moved further in, and may leave.
+#
+#    g.clear(x0, y0, x1, y1, mask) -> true when no tile between the two pixel
+#        places has (bits & mask) != 0. Walks the tiles the line crosses,
+#        including both end tiles.
+#        A tie visits both tiles beside the corner. Floating-point rounding
+#        can break a tie, so a grazing ray can differ in reverse.
+#        Cost aimed at: under 1 microsecond for 20 tiles.
+#
+#    g.flood(sources, mask, limit, out) -> out
+#        Walking distance in fifths of a tile from the nearest source: a
+#        straight step costs 5, a diagonal step 7 (a diagonal is only allowed
+#        when both straight neighbours are free).
+#        sources: array of tile indexes (ty * w + tx). Tiles with
+#        (bits & mask) != 0 are walls. out: array of w*h whole numbers, -1
+#        where nothing arrives within `limit` (in fifths). For rings and
+#        leashes at load time, not for every tick (a map of 120 x 80 tiles:
+#        about 4 ms). The edge of the map is a wall. out may be null: a new
+#        array is made.
+# ============================================================================
+fn OrbitGrid(w, h, bits, tile=16) {
+    let g = {"w": w, "h": h, "tile": tile, "bits": bits, "outside": 65535};
+    let count = w * h;
+    let ring = [[], [], [], [], [], [], [], []];    # flood: tiles waiting, by distance & 7
+    let ring_n = [0, 0, 0, 0, 0, 0, 0, 0];
+    let ring_left = 0;
+
+    g.at = fn(x, y) {
+        if (x < 0 || y < 0) { return g.outside; }
+        let tx = tointeger(x / tile);
+        let ty = tointeger(y / tile);
+        if (tx >= w || ty >= h) { return g.outside; }
+        return bits[ty * w + tx];
+    };
+
+    g.tile_at = fn(tx, ty) {
+        if (tx < 0 || ty < 0 || tx >= w || ty >= h) { return g.outside; }
+        return bits[ty * w + tx];
+    };
+
+    g.set = fn(tx, ty, bit, on) {
+        if (tx < 0 || ty < 0 || tx >= w || ty >= h) { return; }
+        let i = ty * w + tx;
+        # on: true or false; 1 and 0 are taken too
+        if (on != false && on != 0 && on != null) { bits[i] = bits[i] | bit; }
+        else { bits[i] = bits[i] & ~bit; }
+    };
+
+    # ---- move --------------------------------------------------------------
+    # A box covers the tiles first(low edge) .. last(high edge). A box that
+    # only touches a tile with its edge does not cover it.
+
+    # the tile a low edge lies in: floor(v / tile), also below zero
+    let first = fn(v) {
+        let n = tointeger(v / tile);
+        if (n * tile > v) { n = n - 1; }
+        return n;
+    };
+
+    # the last tile a high edge reaches into: ceil(v / tile) - 1
+    let last = fn(v) {
+        let n = tointeger(v / tile);
+        if (n * tile >= v) { n = n - 1; }
+        return n;
+    };
+
+    # the masked bits of column tx between the pixel heights lo and hi
+    let column = fn(tx, lo, hi, mask) {
+        let t0 = first(lo);
+        let t1 = last(hi);
+        if (t1 < t0) { t1 = t0; }
+        if (tx < 0 || tx >= w) { return g.outside & mask; }
+        let found = 0;
+        for (let ty = t0; ty <= t1; ty++) {
+            if (ty < 0 || ty >= h) { found = found | (g.outside & mask); }
+            else { found = found | (bits[ty * w + tx] & mask); }
+        }
+        return found;
+    };
+
+    # the masked bits of row ty between the pixel places lo and hi
+    let row = fn(ty, lo, hi, mask) {
+        let t0 = first(lo);
+        let t1 = last(hi);
+        if (t1 < t0) { t1 = t0; }
+        if (ty < 0 || ty >= h) { return g.outside & mask; }
+        let base = ty * w;
+        let found = 0;
+        for (let tx = t0; tx <= t1; tx++) {
+            if (tx < 0 || tx >= w) { found = found | (g.outside & mask); }
+            else { found = found | (bits[base + tx] & mask); }
+        }
+        return found;
+    };
+
+    # Only the tiles that the leading edge ENTERS are tested. So a body is
+    # never pulled back, and one that starts inside a wall can walk out of it
+    # but not into the next wall tile.
+    g.move = fn(body, dx, dy, mask, rx, ry) {
+        let x = body.x + 0.0;
+        let y = body.y;
+        let hit = 0;
+        if (dx > 0) {
+            let edge = x + rx;
+            let c = tointeger(edge / tile);
+            if (c * tile >= edge) { c = c - 1; }
+            x = x + dx;
+            edge = edge + dx;
+            let c1 = tointeger(edge / tile);
+            if (c1 * tile >= edge) { c1 = c1 - 1; }
+            while (c < c1) {
+                c = c + 1;
+                let found = column(c, y - ry, y + ry, mask);
+                if (found != 0) {
+                    hit = found;
+                    x = c * tile - rx;
+                    if (x + rx > c * tile) { x = x - 0.0001; }
+                    c = c1;
+                }
+            }
+            body.x = x;
+        } elif (dx < 0) {
+            let edge = x - rx;
+            let c = tointeger(edge / tile);
+            if (c * tile > edge) { c = c - 1; }
+            x = x + dx;
+            edge = edge + dx;
+            let c1 = tointeger(edge / tile);
+            if (c1 * tile > edge) { c1 = c1 - 1; }
+            while (c > c1) {
+                c = c - 1;
+                let found = column(c, y - ry, y + ry, mask);
+                if (found != 0) {
+                    hit = found;
+                    x = (c + 1) * tile + rx;
+                    if (x - rx < (c + 1) * tile) { x = x + 0.0001; }
+                    c = c1;
+                }
+            }
+            body.x = x;
+        }
+        if (dy > 0) {
+            let edge = y + ry;
+            let r = tointeger(edge / tile);
+            if (r * tile >= edge) { r = r - 1; }
+            y = y + dy;
+            edge = edge + dy;
+            let r1 = tointeger(edge / tile);
+            if (r1 * tile >= edge) { r1 = r1 - 1; }
+            while (r < r1) {
+                r = r + 1;
+                let found = row(r, x - rx, x + rx, mask);
+                if (found != 0) {
+                    hit = hit | found;
+                    y = r * tile - ry;
+                    if (y + ry > r * tile) { y = y - 0.0001; }
+                    r = r1;
+                }
+            }
+            body.y = y + 0.0;
+        } elif (dy < 0) {
+            let edge = y - ry;
+            let r = tointeger(edge / tile);
+            if (r * tile > edge) { r = r - 1; }
+            y = y + dy;
+            edge = edge + dy;
+            let r1 = tointeger(edge / tile);
+            if (r1 * tile > edge) { r1 = r1 - 1; }
+            while (r > r1) {
+                r = r - 1;
+                let found = row(r, x - rx, x + rx, mask);
+                if (found != 0) {
+                    hit = hit | found;
+                    y = (r + 1) * tile + ry;
+                    if (y - ry < (r + 1) * tile) { y = y + 0.0001; }
+                    r = r1;
+                }
+            }
+            body.y = y + 0.0;
+        }
+        return hit;
+    };
+
+    # ---- clear -------------------------------------------------------------
+    # From tile to tile along the line: ax and ay are how far along the line
+    # (0 at the start, 1 at the end) the next border to the side and the next
+    # border up or down lie; bx and by are one tile in that measure. Where the
+    # two crossing times compare equal, both side tiles count. Keep the
+    # original comparisons for replay compatibility. The borders are counted
+    # (nx, ny), so the walk ends in the end tile whatever the rounding does.
+
+    # the same walk for a line that starts or ends outside the map
+    let clear_outside = fn(x0, y0, x1, y1, mask) {
+        let tx = first(x0);
+        let ty = first(y0);
+        let nx = first(x1) - tx;
+        let ny = first(y1) - ty;
+        if ((g.tile_at(tx, ty) & mask) != 0) { return false; }
+        let sx = 1;
+        let sy = 1;
+        let ax = 4.0;
+        let ay = 4.0;
+        let bx = 0.0;
+        let by = 0.0;
+        if (nx > 0) { bx = tile / (x1 - x0); ax = ((tx + 1) * tile - x0) / (x1 - x0); }
+        elif (nx < 0) { nx = 0 - nx; sx = -1; bx = tile / (x0 - x1); ax = (x0 - tx * tile) / (x0 - x1); }
+        if (ny > 0) { by = tile / (y1 - y0); ay = ((ty + 1) * tile - y0) / (y1 - y0); }
+        elif (ny < 0) { ny = 0 - ny; sy = -1; by = tile / (y0 - y1); ay = (y0 - ty * tile) / (y0 - y1); }
+        while (nx + ny > 0) {
+            let side = ax <= ay;
+            let down = ay <= ax;
+            if (side && down && ((g.tile_at(tx + sx, ty) | g.tile_at(tx, ty + sy)) & mask) != 0) {
+                return false;
+            }
+            if (side) {
+                tx = tx + sx;
+                nx = nx - 1;
+                if (nx > 0) { ax = ax + bx; } else { ax = 4.0; }
+            }
+            if (down) {
+                ty = ty + sy;
+                ny = ny - 1;
+                if (ny > 0) { ay = ay + by; } else { ay = 4.0; }
+            }
+            if ((g.tile_at(tx, ty) & mask) != 0) { return false; }
+        }
+        return true;
+    };
+
+    g.clear = fn(x0, y0, x1, y1, mask) {
+        if (x0 < 0 || y0 < 0 || x1 < 0 || y1 < 0) { return clear_outside(x0, y0, x1, y1, mask); }
+        let tx = tointeger(x0 / tile);
+        let ty = tointeger(y0 / tile);
+        let nx = tointeger(x1 / tile);
+        let ny = tointeger(y1 / tile);
+        if (tx >= w || nx >= w || ty >= h || ny >= h) { return clear_outside(x0, y0, x1, y1, mask); }
+        let cells = bits;
+        let i = ty * w + tx;
+        if ((cells[i] & mask) != 0) { return false; }
+        # nx, ny: borders still to cross; sx, sy: what one crossing adds to i
+        nx = nx - tx;
+        ny = ny - ty;
+        let sx = 1;
+        let sy = w;
+        if (nx < 0) { nx = 0 - nx; sx = -1; }
+        if (ny < 0) { ny = 0 - ny; sy = 0 - w; }
+        if (nx > 0 && ny > 0) {
+            let bx = tile / (x1 - x0);
+            let ax = ((tx + 1) * tile - x0) / (x1 - x0);
+            if (sx < 0) { bx = 0.0 - bx; ax = (x0 - tx * tile) / (x0 - x1); }
+            let by = tile / (y1 - y0);
+            let ay = ((ty + 1) * tile - y0) / (y1 - y0);
+            if (sy < 0) { by = 0.0 - by; ay = (y0 - ty * tile) / (y0 - y1); }
+            while (nx * ny > 0) {
+                if (ax < ay) {
+                    i = i + sx;
+                    nx = nx - 1;
+                    ax = ax + bx;
+                } elif (ay < ax) {
+                    i = i + sy;
+                    ny = ny - 1;
+                    ay = ay + by;
+                } else {
+                    if (((cells[i + sx] | cells[i + sy]) & mask) != 0) { return false; }
+                    i = i + sx + sy;
+                    nx = nx - 1;
+                    ny = ny - 1;
+                    ax = ax + bx;
+                    ay = ay + by;
+                }
+                if ((cells[i] & mask) != 0) { return false; }
+            }
+        }
+        # the rest lies in one row or one column
+        while (nx > 0) {
+            i = i + sx;
+            if ((cells[i] & mask) != 0) { return false; }
+            nx = nx - 1;
+        }
+        while (ny > 0) {
+            i = i + sy;
+            if ((cells[i] & mask) != 0) { return false; }
+            ny = ny - 1;
+        }
+        return true;
+    };
+
+    # ---- flood -------------------------------------------------------------
+    # Dijkstra with buckets. No step costs more than
+    # 7, so eight buckets, used in a ring, are enough. A tile can wait in two
+    # buckets; the entry whose distance is no longer true is skipped.
+
+    # tile j has the new distance nd: into its bucket
+    let put = fn(out, j, nd) {
+        out[j] = nd;
+        let k = nd & 7;
+        ring[k][ring_n[k]] = j;
+        ring_n[k] = ring_n[k] + 1;
+        ring_left = ring_left + 1;
+    };
+
+    g.flood = fn(sources, mask, limit, out) {
+        if (out == null) { out = []; }
+        for (let i = 0; i < count; i++) { out[i] = -1; }
+        for (let k = 0; k < 8; k++) { ring_n[k] = 0; }
+        ring_left = 0;
+        for (let k = 0; k < len(sources); k++) {
+            let j = sources[k];
+            if (j >= 0 && j < count && out[j] != 0) { put(out, j, 0); }
+        }
+        let d = 0;
+        while (ring_left > 0 && (limit == null || d <= limit)) {
+            let list = ring[d & 7];
+            let m = ring_n[d & 7];
+            let d5 = d + 5;
+            let d7 = d + 7;
+            for (let q = 0; q < m; q++) {
+                let i = list[q];
+                if (out[i] == d) {
+                    let x = i % w;
+                    let e = x + 1 < w && (bits[i + 1] & mask) == 0;
+                    let o = x > 0 && (bits[i - 1] & mask) == 0;
+                    let s = i + w < count && (bits[i + w] & mask) == 0;
+                    let n = i >= w && (bits[i - w] & mask) == 0;
+                    let v = 0;
+                    if (e) {
+                        v = out[i + 1];
+                        if (v < 0 || v > d5) { put(out, i + 1, d5); }
+                    }
+                    if (o) {
+                        v = out[i - 1];
+                        if (v < 0 || v > d5) { put(out, i - 1, d5); }
+                    }
+                    if (s) {
+                        v = out[i + w];
+                        if (v < 0 || v > d5) { put(out, i + w, d5); }
+                        if (e && (bits[i + w + 1] & mask) == 0) {
+                            v = out[i + w + 1];
+                            if (v < 0 || v > d7) { put(out, i + w + 1, d7); }
+                        }
+                        if (o && (bits[i + w - 1] & mask) == 0) {
+                            v = out[i + w - 1];
+                            if (v < 0 || v > d7) { put(out, i + w - 1, d7); }
+                        }
+                    }
+                    if (n) {
+                        v = out[i - w];
+                        if (v < 0 || v > d5) { put(out, i - w, d5); }
+                        if (e && (bits[i - w + 1] & mask) == 0) {
+                            v = out[i - w + 1];
+                            if (v < 0 || v > d7) { put(out, i - w + 1, d7); }
+                        }
+                        if (o && (bits[i - w - 1] & mask) == 0) {
+                            v = out[i - w - 1];
+                            if (v < 0 || v > d7) { put(out, i - w - 1, d7); }
+                        }
+                    }
+                }
+            }
+            ring_left = ring_left - m;
+            ring_n[d & 7] = 0;
+            d = d + 1;
+        }
+        # what still waits was reached, but from beyond the limit
+        for (let k = 0; k < 8; k++) {
+            let list = ring[k];
+            for (let q = 0; q < ring_n[k]; q++) {
+                if (out[list[q]] > limit) { out[list[q]] = -1; }
+            }
+        }
+        return out;
+    };
+    return g;
+}

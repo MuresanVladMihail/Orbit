@@ -1,0 +1,229 @@
+# OrbitTilemap (tilemap.fh) with the stand-in engine of
+# love.fh: chunks are built lazily, only when seen and at most `budget` per
+# draw, the painter is called once per tile of a chunk, row by row; redo and
+# redo_all build again; a rectangle outside the map draws nothing.
+include "love.fh"
+include "../../orbit_2d.fh"
+
+# The engine functions the tilemap uses, replaced by ones that write down.
+fn tilemap_test_spy() {
+    let spy = {"adds": [], "draws": [], "made": [], "clears": 0};
+    love.graphics.batch.add = fn(batch, q, x=0, y=0, r=0, sx=1, sy=1, ox=0, oy=0) {
+        assert(batch.n < batch.size, "a batch got more sprites than it was made for");
+        batch.n = batch.n + 1;
+        append(spy.adds, {"batch": batch, "q": q, "x": x, "y": y, "sx": sx, "sy": sy});
+    };
+    love.graphics.batch.clear = fn(batch) {
+        batch.n = 0;
+        spy.clears = spy.clears + 1;
+    };
+    let make = love.graphics.newSpriteBatch;
+    love.graphics.newSpriteBatch = fn(image, size=1000) {
+        let b = make(image, size);
+        append(spy.made, b);
+        return b;
+    };
+    love.graphics.draw = fn(what, x=0, y=0) { append(spy.draws, [what, x, y]); };
+    spy.forget = fn() {
+        spy.adds = [];
+        spy.draws = [];
+        spy.made = [];
+        spy.clears = 0;
+    };
+    return spy;
+}
+
+# a painter that writes down every call and puts one frame per tile, except
+# on tiles where `skip(tx, ty)` is true
+fn tilemap_test_painter(frame, log, skip=null) {
+    return fn(tx, ty, put) {
+        append(log, [tx, ty]);
+        if (skip != null && skip(tx, ty)) { return; }
+        put(frame, tx * 16, ty * 16);
+    };
+}
+
+fn tilemap_test_lazy(atlas, spy) {
+    let f = atlas.frame("tile");
+    let log = [];
+    # 40 x 20 tiles of 16 px = 640 x 320 px; chunks of 16: 3 x 2 chunks
+    let floor = OrbitTilemap(atlas, 40, 20, 16, 16);
+    assert(floor.built == 0 && floor.budget == 4, "nothing built, budget 4");
+    spy.forget();
+    floor.draw(0, 0, 480, 270);
+    assert(len(spy.draws) == 0, "without a painter nothing is drawn");
+    floor.set_painter(tilemap_test_painter(f, log));
+    assert(len(log) == 0, "set_painter builds nothing yet");
+
+    # a picture of 480 x 270 at 0, 0 sees chunks 0..1 x 0..1
+    floor.draw(0, 0, 480, 270);
+    assert(floor.built == 4, "four chunks built: " + floor.built);
+    assert(len(log) == 256 + 256 + 64 + 64, "one call per tile of the four chunks: " + len(log));
+    assert(len(spy.draws) == 4 && len(spy.made) == 4, "four batches made and drawn");
+    # the first chunk: its tiles row by row
+    for (let i = 0; i < 256; i++) {
+        assert(log[i][0] == i % 16 && log[i][1] == tointeger(i / 16), "chunk 0, call " + i + ": row by row");
+    }
+    # a batch has exactly the size of what was put, drawn at 0, 0
+    assert(spy.made[0].size == 256 && spy.made[2].size == 64, "batches of 256 and 64 sprites");
+    assert(spy.draws[0][1] == 0 && spy.draws[0][2] == 0, "drawn at 0, 0 (the transform does the rest)");
+    # chunks are drawn in rows from the top, each row from the left
+    assert(spy.draws[0][0] == spy.made[0] && spy.draws[1][0] == spy.made[1] && spy.draws[2][0] == spy.made[2] &&
+           spy.draws[3][0] == spy.made[3], "drawn in the order of the chunk rows");
+    let a = spy.adds[0];
+    assert(a.q == f.q && a.x == 0 - f.ox && a.y == 0 - f.oy && a.sx == 1 && a.sy == 1, "put at the map pixel");
+
+    # drawn again: nothing is built, every chunk is one call
+    log = [];
+    floor.set_painter(tilemap_test_painter(f, log));
+    assert(floor.built == 0, "set_painter does redo_all");
+    floor.draw(0, 0, 480, 270);
+    let calls = len(log);
+    spy.forget();
+    floor.draw(0, 0, 480, 270);
+    floor.draw(10, 10, 100, 100);
+    assert(len(log) == calls && len(spy.adds) == 0 && len(spy.made) == 0, "no second build");
+    assert(len(spy.draws) == 5, "four chunks, then one");
+
+    # the third column of chunks (tiles 32..39) is built when it is seen
+    spy.forget();
+    floor.draw(160, 0, 480, 270);
+    assert(floor.built == 6 && len(spy.draws) == 6, "the right column too");
+    assert(len(log) == calls + 8 * 16 + 8 * 4, "the right column has 8 tiles per row: " + (len(log) - calls));
+    assert(spy.made[0].size == 128 && spy.made[1].size == 32, "smaller batches at the edge of the map");
+}
+
+fn tilemap_test_budget(atlas, spy) {
+    let f = atlas.frame("tile");
+    let log = [];
+    let floor = OrbitTilemap(atlas, 64, 64);        # 4 x 4 chunks, default chunk and tile
+    floor.set_painter(tilemap_test_painter(f, log));
+    floor.budget = 3;
+    spy.forget();
+    floor.draw(0, 0, 1024, 1024);
+    assert(floor.built == 3 && len(spy.draws) == 3, "three built and drawn, the rest wait: " + floor.built);
+    floor.draw(0, 0, 1024, 1024);
+    assert(floor.built == 6 && len(spy.draws) == 9, "three more the next picture");
+    floor.budget = 100;
+    floor.draw(0, 0, 1024, 1024);
+    assert(floor.built == 16, "all sixteen");
+    assert(len(log) == 64 * 64, "every tile painted once");
+
+    # redo: one chunk is built again; until then it is drawn as it was
+    floor.redo(20, 40);         # chunk 1, 2
+    assert(floor.built == 15, "one chunk waits");
+    floor.redo(31, 47);         # the same chunk
+    assert(floor.built == 15, "asked twice, counted once");
+    floor.budget = 0;
+    spy.forget();
+    floor.draw(0, 0, 1024, 1024);
+    assert(len(spy.draws) == 16 && floor.built == 15, "a chunk that waits after redo is drawn as it was");
+    floor.budget = 4;
+    log = [];
+    floor.set_painter(tilemap_test_painter(f, log));
+    floor.budget = 0;
+    floor.draw(0, 0, 1024, 1024);
+    assert(floor.built == 0, "redo_all through set_painter");
+    floor.budget = 4;
+    floor.draw(0, 0, 1024, 1024);
+    floor.draw(0, 0, 1024, 1024);
+    floor.draw(0, 0, 1024, 1024);
+    floor.draw(0, 0, 1024, 1024);
+    assert(floor.built == 16 && len(log) == 64 * 64, "all built again in four pictures");
+    reset(log);                 # the painter holds this array: empty it in place
+    floor.redo(20, 40);
+    floor.draw(0, 0, 1024, 1024);
+    assert(len(log) == 256 && log[0][0] == 16 && log[0][1] == 32 && floor.built == 16, "only that chunk again");
+    reset(log);
+    floor.redo(-1, 5);
+    floor.redo(5, -1);
+    floor.redo(64, 5);
+    floor.redo(5, 64);
+    assert(floor.built == 16, "redo outside the map does nothing");
+    floor.redo_all();
+    assert(floor.built == 0, "redo_all");
+    floor.draw(0, 0, 100, 100);
+    assert(floor.built == 1 && len(log) == 256, "only what is seen is built again");
+
+    # a rebuilt chunk keeps its batch when it is not bigger, else a bigger one
+    let skip = {"on": true};
+    log = [];
+    let floor2 = OrbitTilemap(atlas, 16, 16);
+    floor2.set_painter(tilemap_test_painter(f, log, fn(tx, ty) { return skip.on && tx > 7; }));
+    spy.forget();
+    floor2.draw(0, 0, 256, 256);
+    assert(len(spy.made) == 1 && spy.made[0].size == 128, "half the tiles: a batch of 128");
+    let old = spy.made[0];
+    skip.on = false;
+    floor2.redo(0, 0);
+    spy.forget();
+    floor2.draw(0, 0, 256, 256);
+    assert(len(spy.made) == 1 && spy.made[0].size == 256 && spy.draws[0][0] == spy.made[0], "bigger: a new batch");
+    skip.on = true;
+    floor2.redo(0, 0);
+    spy.forget();
+    floor2.draw(0, 0, 256, 256);
+    assert(len(spy.made) == 0 && spy.clears == 1 && len(spy.adds) == 128, "smaller: the batch is emptied and used");
+    assert(old != spy.draws[0][0], "the batch of 256 is used");
+}
+
+fn tilemap_test_outside(atlas, spy) {
+    let f = atlas.frame("tile");
+    let log = [];
+    let floor = OrbitTilemap(atlas, 40, 20);
+    floor.set_painter(tilemap_test_painter(f, log));
+    spy.forget();
+    floor.draw(-500, -500, 100, 100);
+    floor.draw(-100, 0, 100, 100);           # ends exactly at the left edge
+    floor.draw(0, -100, 100, 100);           # ends exactly at the top edge
+    floor.draw(768, 0, 100, 100);            # right of the last chunk
+    floor.draw(0, 512, 100, 100);            # below the last chunk
+    floor.draw(10, 10, 0, 100);
+    floor.draw(10, 10, 100, -5);
+    assert(len(log) == 0 && len(spy.draws) == 0 && floor.built == 0, "outside the map: nothing");
+
+    # half outside: only the chunks inside
+    floor.draw(-100, -100, 200, 200);
+    assert(floor.built == 1 && len(spy.draws) == 1, "the corner chunk");
+    floor.draw(600, 300, 1000, 1000);
+    assert(floor.built == 2 && len(spy.draws) == 2, "the far corner chunk");
+    # past the tiles but inside the last chunk: that chunk is drawn
+    floor.draw(700, 0, 10, 10);
+    assert(floor.built == 3 && len(spy.draws) == 3, "inside the last chunk column");
+
+    # a chunk whose painter put nothing costs nothing to draw
+    let empty = OrbitTilemap(atlas, 32, 32);
+    let elog = [];
+    empty.set_painter(tilemap_test_painter(f, elog, fn(tx, ty) { return tx < 16; }));
+    spy.forget();
+    empty.draw(0, 0, 512, 512);
+    assert(empty.built == 4 && len(spy.draws) == 2 && len(spy.made) == 2, "empty chunks: built, never drawn");
+
+    # flip mirrors inside the frame's box; frames reach over the chunk border
+    let g = atlas.frame("sample");
+    let flip = OrbitTilemap(atlas, 16, 16);
+    flip.set_painter(fn(tx, ty, put) {
+        if (tx == 15 && ty == 0) { put(g, 250, 3, true); }
+        if (tx == 0 && ty == 0) { put(g, 50, 60); }
+    });
+    spy.forget();
+    flip.draw(0, 0, 10, 10);
+    assert(len(spy.adds) == 2, "two frames put");
+    let p = spy.adds[0];
+    assert(p.x == 50 - g.ox && p.y == 60 - g.oy && p.sx == 1, "put: the top-left minus the anchor");
+    p = spy.adds[1];
+    assert(p.x == 250 - g.ox + g.w && p.y == 3 - g.oy && p.sx == -1, "put with flip: mirrored, the box stays");
+
+    let bad = pcall(OrbitTilemap, atlas, 0, 10);
+    assert(!bad.ok && string_find("" + bad.error, "tilemap: w, h, chunk and tile must be above 0") >= 0,
+           "a map of no tiles stops");
+}
+
+fn main() {
+    let spy = tilemap_test_spy();
+    let atlas = OrbitAtlas(".engine/fixtures/atlas.json");
+    tilemap_test_lazy(atlas, spy);
+    tilemap_test_budget(atlas, spy);
+    tilemap_test_outside(atlas, spy);
+    print("OK\n");
+}

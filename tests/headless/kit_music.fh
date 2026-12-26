@@ -1,0 +1,294 @@
+# OrbitMusic (music.fh) with the stand-in engine of love.fh
+# and a stand-in love.audio made by this test, whose streams move on by the
+# time the test gives them (kit_music_advance): three layers started in one
+# picture and looping, the volumes of pressure and tune, the tune that fades
+# out at the loop point and in over 1.5 s, ducks, the layers restarted
+# together when they drift, another track, a single file, a missing track,
+# stingers, mute, levels, and no engine at all.
+include "love.fh"
+include "../../orbit_2d.fh"
+
+# a bed of 10 s: the tune twice as long, for this test
+fn kit_music_audio(log) {
+    let make = fn(path, kind="static") {
+        let dur = 10.0;
+        if (string_ends_with(path, "_light.ogg")) { dur = 20.0; }
+        if (kind == "static") { dur = 3.9; }
+        let src = {"path": path, "kind": kind, "playing": false, "vol": 1.0, "pitch": 1.0,
+                   "looping": false, "pos": 0.0, "dur": dur, "plays": 0, "calls": []};
+        append(log.sources, src);
+        return src;
+    };
+    return {
+        "newSource": make,
+        "play": fn(src) {
+            src.playing = true;
+            src.plays = src.plays + 1;
+            append(log.plays, [log.picture, src.path]);
+        },
+        "stop": fn(src) {
+            src.playing = false;
+            src.pos = 0.0;
+            append(src.calls, "stop");
+        },
+        "setVolume": fn(src, v) { src.vol = v; },
+        "setPitch": fn(src, p) { src.pitch = p; },
+        "setLooping": fn(src, on) { src.looping = on; },
+        "setPosition": fn(src, x, y, z) {},
+        "getDuration": fn(src) { return src.dur; },
+        "tell": fn(src) { return src.pos; },
+        "seek": fn(src, t) {
+            src.pos = t;
+            log.seeks = log.seeks + 1;
+        },
+        "isPlaying": fn(src) { return src.playing; },
+        "setGlobalVolume": fn(v) {}
+    };
+}
+
+fn kit_music_new_log() {
+    return {"sources": [], "plays": [], "picture": 0, "seeks": 0};
+}
+
+# the streams that play move on by dt; a looping one starts again
+fn kit_music_advance(log, dt) {
+    log.picture = log.picture + 1;
+    for (let i = 0; i < len(log.sources); i++) {
+        let src = log.sources[i];
+        if (src.playing) {
+            src.pos = src.pos + dt;
+            if (src.pos >= src.dur) {
+                if (src.looping) { src.pos = src.pos - src.dur; }
+                else {
+                    src.pos = 0.0;
+                    src.playing = false;
+                }
+            }
+        }
+    }
+}
+
+# `seconds` of pictures of 1/60 s (the streams first, then the music, as in a picture)
+fn kit_music_run(log, music, seconds) {
+    let n = tointeger(seconds * 60.0 + 0.5);
+    for (let i = 0; i < n; i++) {
+        kit_music_advance(log, 1.0 / 60.0);
+        music.update(1.0 / 60.0);
+    }
+}
+
+fn kit_music_near(a, b, eps=0.002) { return a - b < eps && b - a < eps; }
+
+fn kit_music_source(log, ending) {
+    let i = len(log.sources) - 1;
+    while (i >= 0) {
+        if (string_ends_with(log.sources[i].path, ending)) { return log.sources[i]; }
+        i = i - 1;
+    }
+    return null;
+}
+
+fn kit_music_layers(log) {
+    let music = OrbitMusic(".engine/fixtures/");
+    assert(music.has("first") && music.has("title") && !music.has("nothing_here"),
+           "has(): layered, single, none");
+    music.play("first");
+    assert(music.layered && len(log.sources) == 3, "three streams for a layered track");
+    let calm = kit_music_source(log, "first_calm.ogg");
+    let light = kit_music_source(log, "first_light.ogg");
+    let fight = kit_music_source(log, "first_fight.ogg");
+    assert(calm.kind == "stream" && light.kind == "stream" && fight.kind == "stream", "streams");
+    assert(calm.looping && light.looping && fight.looping, "all looping");
+    assert(len(log.plays) == 3 && log.plays[0][0] == log.plays[2][0], "all three in one picture");
+    kit_music_run(log, music, 0.1);
+    assert(kit_music_near(calm.vol, 0.81) && kit_music_near(light.vol, 0.81) && kit_music_near(fight.vol, 0.0),
+           "pressure 0, tune on: bed and tune at 0.6 x 1.35, no fight");
+    music.pressure(1.0);
+    kit_music_run(log, music, 0.1);
+    assert(kit_music_near(calm.vol, 0.6) && kit_music_near(light.vol, 0.6) && kit_music_near(fight.vol, 0.6),
+           "pressure 1: all three at 0.6");
+    music.pressure(0.5);
+    kit_music_run(log, music, 0.1);
+    assert(kit_music_near(fight.vol, 0.6 * math_pow(0.5, 0.7)) && kit_music_near(calm.vol, 0.6 * 1.175),
+           "pressure 0.5: fight 0.6 x 0.5 ^ 0.7, bed 0.6 x 1.175");
+    music.pressure(0.0);
+    kit_music_run(log, music, 0.1);
+    music.play("first");
+    assert(len(log.sources) == 3, "the same track again changes nothing");
+    print("layers: three streams in one picture, looping; volumes of pressure 0, 0.5, 1\n");
+    return music;
+}
+
+fn kit_music_tune(log, music) {
+    let calm = kit_music_source(log, "first_calm.ogg");
+    let light = kit_music_source(log, "first_light.ogg");
+    # at 0.4 s of the bed now; off: nothing changes until 2 s before the loop point
+    music.tune(false);
+    kit_music_run(log, music, 7.0);
+    assert(kit_music_near(music.gate(), 1.0) && kit_music_near(light.vol, calm.vol), "the tune holds until 8 s");
+    kit_music_run(log, music, 1.6);
+    assert(music.gate() > 0.45 && music.gate() < 0.55, "half way at 9 s: " + music.gate());
+    assert(music.loops() == 0, "no loop point yet");
+    kit_music_run(log, music, 1.1);
+    assert(music.loops() == 1 && music.gate() == 0.0 && light.vol == 0.0, "silent at the loop point");
+    assert(light.playing, "the stream plays on at volume 0");
+    kit_music_run(log, music, 3.0);
+    assert(music.gate() == 0.0, "it rests");
+    music.tune(true);
+    kit_music_run(log, music, 0.75);
+    assert(music.gate() > 0.45 && music.gate() < 0.55, "in over 1.5 s: " + music.gate());
+    kit_music_run(log, music, 1.0);
+    assert(music.gate() == 1.0, "on");
+    # off with less than 2 s left: out over what is left
+    kit_music_run(log, music, 10.0 - music.at() - 1.0);
+    music.tune(false);
+    kit_music_run(log, music, 0.5);
+    assert(music.gate() > 0.4 && music.gate() < 0.6, "out over the last second: " + music.gate());
+    kit_music_run(log, music, 0.6);
+    assert(music.gate() == 0.0 && music.loops() == 2, "silent at the loop point again: " + music.loops());
+    music.tune(true);
+    kit_music_run(log, music, 2.0);
+    print("tune: out over the 2 s before the loop point, in over 1.5 s\n");
+}
+
+fn kit_music_ducks(log, music) {
+    let calm = kit_music_source(log, "first_calm.ogg");
+    music.duck(0.3, 1.0);
+    kit_music_run(log, music, 0.1);
+    assert(kit_music_near(calm.vol, 0.81 * 0.3), "a duck: " + calm.vol);
+    music.duck(0.25, 0.3);
+    kit_music_run(log, music, 0.1);
+    assert(kit_music_near(calm.vol, 0.81 * 0.25), "the lowest duck wins");
+    kit_music_run(log, music, 0.9);
+    assert(calm.vol > 0.81 * 0.3 && calm.vol < 0.81, "back over 0.8 s: " + calm.vol);
+    kit_music_run(log, music, 1.0);
+    assert(kit_music_near(calm.vol, 0.81), "back");
+    print("ducks: the lowest wins, back over 0.8 s\n");
+}
+
+fn kit_music_drift(log, music) {
+    let calm = kit_music_source(log, "first_calm.ogg");
+    let light = kit_music_source(log, "first_light.ogg");
+    let fight = kit_music_source(log, "first_fight.ogg");
+    let plays = calm.plays;
+    kit_music_run(log, music, 6.0);
+    assert(music.apart < 0.001 && music.repairs == 0, "together: nothing to do");
+    fight.pos = fight.pos + 0.05;               # 50 ms off, as if the engine lost a block
+    kit_music_run(log, music, 5.5);
+    assert(music.apart > 0.04, "the check sees it: " + music.apart);
+    assert(music.repairs == 0, "but waits for the loop point");
+    let loops = music.loops();
+    while (music.loops() == loops) { kit_music_run(log, music, 0.5); }
+    assert(music.repairs == 1 && calm.plays == plays + 1 && fight.plays == calm.plays &&
+           light.plays == calm.plays, "at the loop point all three start again");
+    assert(fight.pos == calm.pos && light.pos == calm.pos, "together again");
+    assert(log.seeks == 0, "never a seek");
+    kit_music_run(log, music, 6.0);
+    assert(music.apart < 0.001 && music.repairs == 1, "and they stay");
+    print("drift: seen at the 5 s check, all three restarted at the loop point, no seek\n");
+}
+
+fn kit_music_tracks(log, music) {
+    let old_calm = kit_music_source(log, "first_calm.ogg");
+    let n = len(log.sources);
+    music.play("second");
+    assert(len(log.sources) == n + 3 && music.track == "second", "another track: three new streams");
+    kit_music_run(log, music, 0.5);
+    assert(old_calm.playing && old_calm.vol < 0.81 && old_calm.vol > 0.0, "the old one fades out");
+    kit_music_run(log, music, 1.0);
+    assert(!old_calm.playing, "and stops");
+    music.play("title");
+    assert(!music.layered && kit_music_source(log, "title.ogg") != null, "title: one file");
+    kit_music_run(log, music, 1.2);
+    let title = kit_music_source(log, "title.ogg");
+    assert(title.looping && kit_music_near(title.vol, 0.6), "a single file at the music level");
+    n = len(log.sources);
+    music.play("nothing_here");
+    assert(len(log.sources) == n, "a missing track: silent");
+    kit_music_run(log, music, 1.2);
+    assert(!title.playing, "and the old one is gone");
+    music.levels(0.5, 0.7);
+    music.play("first");
+    kit_music_run(log, music, 0.1);
+    let calm = kit_music_source(log, "first_calm.ogg");
+    assert(kit_music_near(calm.vol, 0.5 * 1.35), "levels(): the music's volume");
+    assert(music.sting("signal"), "a stinger");
+    let st = kit_music_source(log, "signal.ogg");
+    assert(st.kind == "static" && kit_music_near(st.vol, 0.7) && st.playing, "static, at the stinger level");
+    n = len(log.sources);
+    music.sting("signal");
+    assert(len(log.sources) == n && st.calls[len(st.calls) - 1] == "stop" && st.playing,
+           "the same source again, stopped first");
+    assert(!music.sting("no_such_stinger"), "a missing stinger is silent");
+    print("tracks: another fades the old out, a single file, a missing one, levels, stingers\n");
+}
+
+fn kit_music_mute(log, music) {
+    let calm = kit_music_source(log, "first_calm.ogg");
+    music.mute(true);
+    assert(!calm.playing, "mute stops the music");
+    let n = len(log.sources);
+    music.play("third");
+    assert(len(log.sources) == n && music.track == "third", "muted: the track is kept, nothing plays");
+    assert(!music.sting("signal"), "no stinger either");
+    music.mute(false);
+    assert(len(log.sources) == n + 3 && kit_music_source(log, "third_calm.ogg").playing,
+           "unmuted: the track starts");
+    print("mute: stops, keeps the track, starts it again\n");
+}
+
+# Restarting the same track creates new sources at zero volume. Compare
+# their levels with the published mix even when the mix has not changed.
+fn kit_music_restore(log, track, count) {
+    let music = OrbitMusic(".engine/fixtures/");
+    music.pressure(1.0);
+    music.play(track);
+    music.update(0.1);
+    music.mute(true);
+    let first = len(log.sources);
+    music.mute(false);
+    assert(len(log.sources) == first + count);
+    for (let i=0; i<count; i++) {
+        assert(kit_music_near(music.volumes[i], 0.6), "current mix survives mute");
+    }
+    music.update(0.1);
+    for (let i=0; i<count; i++) {
+        let src = log.sources[first + i];
+        assert(src.playing && kit_music_near(src.vol, 0.6), "restore volume for " + src.path);
+    }
+    music.mute(true);
+    music.levels(0.25, 0.7);
+    music.mute(false);
+    music.update(0.1);
+    assert(kit_music_near(log.sources[first + count].vol, 0.25), "level changed while muted");
+}
+
+fn kit_music_no_engine() {
+    let keep = love.audio;
+    love.audio = null;
+    let music = OrbitMusic(".engine/fixtures/");
+    music.play("first");
+    music.pressure(1.0);
+    music.tune(false);
+    music.duck(0.5, 1.0);
+    music.update(0.1);
+    assert(music.track == "first" && music.gate() == 0.0 && !music.sting("signal"),
+           "no engine: the track and the gate are kept, nothing sounds");
+    love.audio = keep;
+    print("no engine: silent, no error\n");
+}
+
+fn main() {
+    let log = kit_music_new_log();
+    love.audio = kit_music_audio(log);
+    let music = kit_music_layers(log);
+    kit_music_tune(log, music);
+    kit_music_ducks(log, music);
+    kit_music_drift(log, music);
+    kit_music_tracks(log, music);
+    kit_music_mute(log, music);
+    kit_music_restore(log, "title", 1);
+    kit_music_restore(log, "first", 3);
+    kit_music_no_engine();
+    print("OK\n");
+}
