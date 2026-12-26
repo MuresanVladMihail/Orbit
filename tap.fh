@@ -1,0 +1,48 @@
+# OrbitTap(seconds, onTap, onHold) distinguishes a quick release from a hold.
+# Call press(source) and release(source) with the same string or numeric id
+# for any device. Call update(dt) once per frame. Each callback gets source.
+# cancel(source) discards a press; cancel() discards all presses.
+
+fn OrbitTap(seconds=0.25, onTap=null, onHold=null) {
+    assert(seconds > 0, "Expected a positive hold time");
+    let tap = {};
+    let active = {};
+    tap.press = fn(source) {
+        assert(type(source) == "string" || type(source) == "number", "Expected a tap source id");
+        if (active[source] == null) { active[source] = {"elapsed": 0.0, "held": false}; }
+    };
+    tap.release = fn(source) {
+        let press = active[source];
+        if (press == null) { return; }
+        delete(active, source);
+        if (!press.held && onTap != null) { onTap(source); }
+    };
+    tap.cancel = fn(source=null) {
+        if (source == null) { reset(active); }
+        elif (active[source] != null) { delete(active, source); }
+    };
+    tap.elapsed = fn(source) {
+        let press = active[source];
+        if (press == null) { return 0.0; }
+        return press.elapsed;
+    };
+    tap.update = fn(dt) {
+        assert(dt >= 0, "Negative tap delta");
+        let ready = [];
+        let source = next_key(active, null);
+        while (source != null) {
+            let press = active[source];
+            press.elapsed = press.elapsed + dt;
+            if (!press.held && press.elapsed >= seconds) {
+                press.held = true;
+                if (onHold != null) { append(ready, [source, press]); }
+            }
+            source = next_key(active, source);
+        }
+        for (let i = 0; i < len(ready); i++) {
+            let source = ready[i][0];
+            if (active[source] == ready[i][1]) { onHold(source); }
+        }
+    };
+    return tap;
+}

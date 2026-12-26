@@ -1,6 +1,7 @@
 # OrbitTouchButton(name, options, paint) holds touch:name from press to lift.
 # Options in points: center(safe) -> [x,y], shape (circle or box), size,
 # width, height, slop. The default size is 56 pt and the minimum is 44 pt.
+# Pass an OrbitTap as options.tap to classify touch:name. A tap lifts inside.
 
 fn OrbitTouchButton(name, options=null, paint=null) {
     if (options == null) { options = {}; }
@@ -35,7 +36,25 @@ fn OrbitTouchButton(name, options=null, paint=null) {
     };
     let press = c.press;
     let release = c.release;
-    c.press = fn(x, y) { press(x, y); c.action(0, true); };
-    c.release = fn(x, y) { release(x, y); c.action(0, false); };
+    let tap = options.tap;
+    let source = "touch:" + name;
+    c.press = fn(x, y) {
+        press(x, y);
+        c.action(0, true);
+        if (tap != null) { tap.press(source); }
+    };
+    c.release = fn(x, y) {
+        release(x, y);
+        c.action(0, false);
+        if (tap != null) {
+            if (c.hit(x, y)) { tap.release(source); }
+            else { tap.cancel(source); }
+        }
+    };
+    c.cancel = fn() {
+        release(null, null);
+        c.forget();
+        if (tap != null) { tap.cancel(source); }
+    };
     return c;
 }

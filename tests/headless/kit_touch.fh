@@ -4,6 +4,7 @@ include "../../touch.fh"
 include "../../touch_button.fh"
 include "../../stick.fh"
 include "../../touch_zone.fh"
+include "../../tap.fh"
 
 fn orbit_touch_test_platform(area, scale=1.0) {
     return {"safe_area": fn() { return area; }, "pixels_per_point": fn() { return scale; }};
@@ -135,10 +136,75 @@ fn orbit_touch_test_pinch() {
     assert(layer.pinch() == null && !right.down && !layer.read_key("touch:right"), "cancel does not reacquire");
 }
 
+fn orbit_touch_test_tap_pointer(tap, taps, holds) {
+    let layer = OrbitTouch(orbit_touch_test_platform([0, 0, 200, 200]));
+    layer.add(OrbitTouchButton("choose", {"tap": tap}));
+    let t = orbit_touch_test_event(1, 100, 100);
+    layer.touch_pressed(t);
+    layer.touch_released(t);
+    assert(len(taps) == 1 && taps[0] == "touch:choose", "fast tap without a frame update");
+    layer.mouse_pressed([100, 100, "l", false]);
+    tap.update(0.1);
+    tap.update(0.15);
+    tap.update(0.5);
+    layer.mouse_released([100, 100, "l", false]);
+    assert(len(holds) == 1 && holds[0] == "touch:choose" && len(taps) == 1, "mouse hold fires once");
+    layer.touch_pressed(t);
+    layer.touch_moved(orbit_touch_test_event(1, 10, 10));
+    layer.touch_released(orbit_touch_test_event(1, 10, 10));
+    layer.touch_pressed(t);
+    layer.update([]);
+    layer.touch_released(t);
+    layer.touch_pressed(t);
+    layer.cancel_all();
+    tap.update(1.0);
+    assert(len(taps) == 1 && len(holds) == 1, "outside lift, lost finger and cancel emit no tap or hold");
+}
+
+fn orbit_touch_test_tap_key_pad(tap, taps, holds) {
+    # A key can forward its callbacks and preserve a press between updates.
+    tap.press("key:space");
+    tap.update(0.2);
+    tap.press("key:space");
+    assert(tap.elapsed("key:space") == 0.2, "key repeats do not reset the clock");
+    tap.release("key:space");
+    assert(len(taps) == 2 && taps[1] == "key:space", "keyboard tap");
+
+    let pad = headless_pad_plug("xboxone", false);
+    let read = fn(key) {
+        if (key == "pad:a") { return love.joystick.isDown(pad.id, "a"); }
+        return love.keyboard.isDown(key);
+    };
+    let layer = OrbitTouch(orbit_touch_test_platform([0, 0, 200, 200]), read);
+    let input = OrbitInput(layer.read_key).bind("choose", ["touch:choose", "space", "pad:a"]);
+    let update = fn(dt) {
+        layer.update();
+        input.update();
+        if (input.pressed("choose")) { tap.press("choose"); }
+        if (input.released("choose")) { tap.release("choose"); }
+        tap.update(dt);
+    };
+    pad.buttons.a = true;
+    update(0.25);
+    pad.buttons.a = false;
+    update(0.0);
+    headless_pad_unplug(pad);
+    assert(len(holds) == 2 && holds[1] == "choose" && len(taps) == 2, "bound gamepad hold");
+}
+
+fn orbit_touch_test_tap() {
+    let taps = [];
+    let holds = [];
+    let tap = OrbitTap(0.25, fn(source) { append(taps, source); }, fn(source) { append(holds, source); });
+    orbit_touch_test_tap_pointer(tap, taps, holds);
+    orbit_touch_test_tap_key_pad(tap, taps, holds);
+}
+
 fn main() {
     orbit_touch_test_buttons();
     orbit_touch_test_mouse();
     orbit_touch_test_stick();
     orbit_touch_test_pinch();
+    orbit_touch_test_tap();
     print("OK\n");
 }
