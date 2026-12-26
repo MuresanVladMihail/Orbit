@@ -1,0 +1,217 @@
+include "love.fh"
+include "../../core.fh"
+include "../../touch.fh"
+include "../../touch_button.fh"
+include "../../stick.fh"
+include "../../touch_zone.fh"
+include "../../tap.fh"
+
+fn orbit_touch_test_platform(area, scale=1.0) {
+    return {"safe_area": fn() { return area; }, "pixels_per_point": fn() { return scale; }};
+}
+
+fn orbit_touch_test_event(id, x, y) { return [id, x, y, 0, 0, 1, false]; }
+
+fn orbit_touch_test_buttons() {
+    let area = [20, 10, 400, 200];
+    let layer = OrbitTouch(orbit_touch_test_platform(area, 2));
+    let a = layer.add(OrbitTouchButton("under"));
+    let painted = [];
+    let b = layer.add(OrbitTouchButton("over", {"shape": "box", "width": 20}, fn(c, pt) {
+        append(painted, [c.x * pt, c.y * pt, c.width * pt]);
+    }));
+    assert(a.width == 56 && b.width == 44 && b.height == 56, "point sizes, including minimum width");
+    layer.draw();
+    assert(painted[0][0] == 220 && painted[0][1] == 110 && painted[0][2] == 88, "paint in points");
+    let t = orbit_touch_test_event(1, 220, 110);
+    layer.touch_pressed(t);
+    layer.touch_moved(orbit_touch_test_event(1, 35, 40));
+    assert(!a.down && b.down && b.pointer_x == 17.5, "last control owns the finger across the screen");
+    layer.touch_released(t);
+    let input = OrbitInput(layer.read_key);
+    input.bind("select", ["touch:over", "return"]);
+    layer.update();
+    input.update();
+    assert(input.pressed("select") && !b.down, "a press and release between frames reaches OrbitInput");
+    layer.update();
+    input.update();
+    assert(input.released("select"), "quick press lasts one frame");
+    HEADLESS.keys["return"] = true;
+    input.update();
+    assert(input.pressed("select"), "keyboard fallback");
+    HEADLESS.keys["return"] = false;
+    layer.touch_pressed(t);
+    area[0] = 60;
+    layer.resize();
+    assert(b.x == 130 && !b.down, "resize repositions and releases controls");
+    layer.touch_moved(t);
+    layer.update();
+    assert(!layer.read_key("touch:over"), "resize discards queued presses and ignores stale moves");
+}
+
+fn orbit_touch_test_mouse() {
+    let platform = orbit_touch_test_platform([0, 0, 200, 200]);
+    let touch = orbit_touch_test_event(1, 100, 100);
+    let synth = [100, 100, "l", true];
+    for (let mouseFirst = 0; mouseFirst < 2; mouseFirst++) {
+        let layer = OrbitTouch(platform);
+        let under = layer.add(OrbitTouchButton("under"));
+        let over = layer.add(OrbitTouchButton("over"));
+        if (mouseFirst == 1) { layer.mouse_pressed(synth); }
+        layer.touch_pressed(touch);
+        if (mouseFirst == 0) { layer.mouse_pressed(synth); }
+        assert(over.down && !under.down, "one finger in either event order");
+        layer.mouse_released(synth);
+        assert(over.down, "synthetic release cannot release a touch");
+        layer.touch_released(touch);
+        layer.update();
+        assert(layer.read_key("touch:over") && !layer.read_key("touch:under"), "one quick press");
+    }
+    let layer = OrbitTouch(platform);
+    let button = layer.add(OrbitTouchButton("test"));
+    HEADLESS.mouse = [150, 100];
+    HEADLESS.buttons.l = true;
+    layer.mouse_pressed([100, 100, "l", false]);
+    layer.update();
+    assert(button.down && button.pointer_x == 150, "the mouse is one movable finger");
+    HEADLESS.buttons.l = false;
+    layer.update();
+    assert(!button.down && !layer.read_key("touch:test"), "recover a missing mouse release");
+}
+
+fn orbit_touch_test_stick() {
+    let layer = OrbitTouch(orbit_touch_test_platform([12, 12, 400, 200], 2));
+    let left = layer.add(OrbitTouchZone("left", "left"));
+    let right = layer.add(OrbitTouchZone("right", "right"));
+    let stick = layer.add(OrbitStick("move", {"reach": 20, "leash": 30, "dead_zone": 5,
+        "zone": fn(safe) { return [safe[0], safe[1] + 30, safe[2] * 0.4, safe[3] - 30]; },
+        "center": fn(safe) { return [safe[0] + 15, safe[1] + 50]; }}));
+    assert(stick.x == 21 && stick.y == 56 && right.bounds[0] == 106, "safe-area layout");
+    layer.touch_pressed(orbit_touch_test_event(1, 50, 100));
+    layer.touch_moved(orbit_touch_test_event(1, 56, 106));
+    assert(stick.x == 25 && stick.y == 50 && stick.axis_x == 0 && stick.axis_y == 0, "radial dead zone");
+    layer.touch_moved(orbit_touch_test_event(1, 90, 60));
+    assert(stick.axis_x > 0.7 && stick.axis_y < -0.7, "analog diagonal");
+    layer.touch_moved(orbit_touch_test_event(1, 350, 60));
+    assert(stick.down && !right.down && stick.distance == 30 && stick.x > 145,
+           "long drag keeps capture and pulls the ring to its leash");
+    layer.touch_pressed(orbit_touch_test_event(2, 212, 100));
+    assert(right.down && !left.down, "the midpoint belongs to the right half");
+    layer.touch_moved(orbit_touch_test_event(2, 25, 30));
+    layer.touch_released(orbit_touch_test_event(2, 25, 30));
+    layer.touch_released(orbit_touch_test_event(1, 350, 60));
+    layer.update();
+    let input = OrbitInput(layer.read_key);
+    input.bind("right", "touch:move:right").bind("up", "touch:move:up").bind("zone", "touch:right");
+    input.update();
+    assert(input.pressed("right") && input.pressed("up") && input.pressed("zone"), "each quick direction is sampled");
+    assert(stick.x == 21 && stick.axis_x == 0 && stick.axis_y == 0, "stick returns to rest");
+    layer.update();
+    input.update();
+    assert(input.released("right") && input.released("up") && input.released("zone"), "quick directions clear");
+}
+
+fn orbit_touch_test_pinch() {
+    let layer = OrbitTouch(orbit_touch_test_platform([0, 0, 400, 200], 2));
+    let left = layer.add(OrbitTouchZone("left", "left"));
+    let right = layer.add(OrbitTouchZone("right", "right"));
+    layer.touch_pressed(orbit_touch_test_event(1, 40, 100));
+    layer.update([[1, 40, 100, 1, false]]);
+    assert(layer.pinch() == null && left.down, "a resting finger stays captured");
+    layer.touch_pressed(orbit_touch_test_event(2, 240, 100));
+    layer.touch_moved(orbit_touch_test_event(2, 280, 100));
+    layer.update([[1, 40, 100, 1, false], [2, 280, 100, 1, false]]);
+    let pinch = layer.pinch();
+    assert(pinch.x == 80 && pinch.y == 50 && pinch.dx == 10 && pinch.dy == 0 &&
+           pinch.factor == 1.2 && pinch.distance == 120, "pinch uses the rested finger and both events");
+    assert(left.down && right.down, "a gesture preserves both captures");
+    layer.touch_pressed(orbit_touch_test_event(3, 160, 100));
+    layer.update([[1, 40, 100, 1, false], [2, 300, 100, 1, false], [3, 160, 100, 1, false]]);
+    assert(layer.pinch().dx == 5 && layer.pinch().distance == 130 && right.pointer_x == 150,
+           "polling updates captured positions while a third finger leaves the pair alone");
+    layer.update([[2, 300, 100, 1, false], [3, 160, 100, 1, false]]);
+    assert(layer.pinch().factor == 1 && !left.down && right.down, "lost finger recovery resets the pair");
+    layer.cancel_all();
+    layer.update([[2, 300, 100, 1, false], [3, 160, 100, 1, false]]);
+    assert(layer.pinch() == null && !right.down && !layer.read_key("touch:right"), "cancel does not reacquire");
+}
+
+fn orbit_touch_test_tap_pointer(tap, taps, holds) {
+    let layer = OrbitTouch(orbit_touch_test_platform([0, 0, 200, 200]));
+    layer.add(OrbitTouchButton("choose", {"tap": tap}));
+    let t = orbit_touch_test_event(1, 100, 100);
+    layer.touch_pressed(t);
+    layer.touch_released(t);
+    assert(len(taps) == 1 && taps[0] == "touch:choose", "fast tap without a frame update");
+    layer.mouse_pressed([100, 100, "l", false]);
+    tap.update(0.1);
+    tap.update(0.15);
+    tap.update(0.5);
+    layer.mouse_released([100, 100, "l", false]);
+    assert(len(holds) == 1 && holds[0] == "touch:choose" && len(taps) == 1, "mouse hold fires once");
+    layer.touch_pressed(t);
+    layer.touch_moved(orbit_touch_test_event(1, 10, 10));
+    layer.touch_released(orbit_touch_test_event(1, 10, 10));
+    layer.touch_pressed(t);
+    layer.update([]);
+    layer.touch_released(t);
+    layer.touch_pressed(t);
+    layer.cancel_all();
+    tap.update(1.0);
+    assert(len(taps) == 1 && len(holds) == 1, "outside lift, lost finger and cancel emit no tap or hold");
+}
+
+fn orbit_touch_test_tap_key_pad(tap, taps, holds) {
+    # A key can forward its callbacks and preserve a press between updates.
+    tap.press("key:space");
+    tap.update(0.2);
+    tap.press("key:space");
+    assert(tap.elapsed("key:space") == 0.2, "key repeats do not reset the clock");
+    tap.release("key:space");
+    assert(len(taps) == 2 && taps[1] == "key:space", "keyboard tap");
+
+    let pad = headless_pad_plug("xboxone", false);
+    let read = fn(key) {
+        if (key == "pad:a") { return love.joystick.isDown(pad.id, "a"); }
+        return love.keyboard.isDown(key);
+    };
+    let layer = OrbitTouch(orbit_touch_test_platform([0, 0, 200, 200]), read);
+    let input = OrbitInput(layer.read_key).bind("choose", ["touch:choose", "space", "pad:a"]);
+    let update = fn(dt) {
+        layer.update();
+        input.update();
+        if (input.pressed("choose")) { tap.press("choose"); }
+        if (input.released("choose")) { tap.release("choose"); }
+        tap.update(dt);
+    };
+    pad.buttons.a = true;
+    update(0.25);
+    pad.buttons.a = false;
+    update(0.0);
+    headless_pad_unplug(pad);
+    assert(len(holds) == 2 && holds[1] == "choose" && len(taps) == 2, "bound gamepad hold");
+}
+
+fn orbit_touch_test_tap() {
+    let taps = [];
+    let holds = [];
+    let tap = OrbitTap(0.25, fn(source) { append(taps, source); }, fn(source) { append(holds, source); });
+    orbit_touch_test_tap_pointer(tap, taps, holds);
+    orbit_touch_test_tap_key_pad(tap, taps, holds);
+    assert(!pcall(tap.press, 7.0).ok, "tap ids do not accept floating-point numbers");
+    tap.press(7);
+    tap.press(8);
+    tap.cancel(7);
+    tap.release(7);
+    tap.release(8);
+    assert(len(taps) == 3 && taps[2] == 8, "numeric touch ids are tracked and cancelled independently");
+}
+
+fn main() {
+    orbit_touch_test_buttons();
+    orbit_touch_test_mouse();
+    orbit_touch_test_stick();
+    orbit_touch_test_pinch();
+    orbit_touch_test_tap();
+    print("OK\n");
+}
