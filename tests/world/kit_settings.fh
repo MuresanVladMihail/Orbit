@@ -1,0 +1,67 @@
+include "../../registry.fh"
+include "../../store.fh"
+include "../../option.fh"
+include "../../settings.fh"
+
+fn settings_test_registry(log) {
+    let apply = fn(value, start) { append(log, [value, start]); };
+    return OrbitRegistry("settings", [
+        ["enabled", fn() { return OrbitOption([false, true], false, apply); }],
+        ["gain", fn() { return OrbitOption([0, 0.5, 1], 0.5, apply, false); }],
+        ["mode", fn() { return OrbitOption(["a", "b"], "b"); }]
+    ]);
+}
+
+fn main() {
+    let log = [];
+    let options = settings_test_registry(log);
+    assert(!pcall(OrbitOption, [], 1).ok);
+    assert(!pcall(OrbitOption, [1, 1], 1).ok);
+    assert(!pcall(OrbitOption, [1, 2], 0).ok);
+    let s = OrbitSettings(options);
+    assert(len(log) == 2 && log[0][0] == false && log[0][1] && log[1][0] == 0.5);
+    assert(!s.set("gain", 2) && !s.set("gain", 0.5) && len(log) == 2);
+    assert(s.change("enabled", -1) && log[2][0] && !log[2][1]);
+    assert(s.change("enabled", 1) && !s.get("enabled"));
+    assert(s.change("gain", 1) && !s.change("gain", 1) && s.get("gain") == 1);
+    assert(s.change("mode", 1) && s.get("mode") == "a");
+    assert(s.reset() && !s.reset() && !s.dirty);
+    assert(!pcall(s.change, "mode", 0).ok && !pcall(s.get, "other").ok);
+
+    let writes = 0;
+    let backend = {"error":"", "read":fn(file, version) {
+        return {"values":{"gain":"bad", "mode":"a"}};
+    }};
+    backend.write = fn(file, version, data) {
+        writes++;
+        backend.error = "read only";
+        return false;
+    };
+    let bad = OrbitSettings(options, backend);
+    assert(bad.get("mode") == "a" && bad.get("gain") == 0.5);
+    assert(bad.set("gain", 1) && bad.dirty && bad.error == "read only");
+    assert(log[len(log)-1][0] == 1 && writes == 1);
+    backend.write = fn(file, version, data) {
+        writes++;
+        backend.error = "";
+        return true;
+    };
+    assert(bad.save() && !bad.dirty && bad.error == "" && writes == 2);
+    bad.set("enabled", true);
+    assert(bad.reset() && writes == 4, "one write for all changes on reset");
+
+    let store = OrbitStore({"save_dir":fn() { return ".engine/"; }});
+    let file = "kit_settings.json";
+    assert(store.write(file, 1, {"values":{"enabled":true, "future":7}, "keys":{"go":["a"]}}));
+    let live = OrbitSettings(options, store, file);
+    assert(live.get("enabled") && live.change("gain", -1));
+    let copy = OrbitSettings(options, store, file);
+    assert(copy.get("gain") == 0 && copy.get("enabled"));
+    let saved = store.read(file, 1);
+    assert(saved.values.future == 7 && saved.keys.go[0] == "a");
+    assert(store.write(file, 2, {"values":{"gain":0.5}}));
+    let newer = OrbitSettings(options, store, file);
+    assert(newer.set("gain", 1) && !newer.save() && newer.dirty && newer.error == "newer");
+    assert(store.read(file, 2).values.gain == 0.5, "newer schema untouched");
+    print("OK\n");
+}
