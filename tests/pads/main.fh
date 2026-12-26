@@ -74,6 +74,16 @@ fn love_update(dt, game) {
     } elif (game.phase == 1) {
         let echo = hub.stick(ps, "right");
         if (math_abs(echo[0]-0.25) < 0.001 && math_abs(echo[1]-0.5) < 0.001) {
+            # The virtual right stick is held. A tap on another pad
+            # between polls must leave that stick in control.
+            let solo = OrbitPads({"wake_on":0.30, "wake_off":[0.20,0.25], "stick_priority":true});
+            solo.poll();
+            solo.take_edges();
+            solo.pressed(xbox.id, "x");
+            solo.released(xbox.id, "x");
+            solo.poll();
+            assert(solo.active().id == ps.id && len(solo.take_edges()) == 0);
+            print("ORBIT_PRIORITY_OK\n");
             assert(hub.stop(ps));
             game.phase = 2;
         }
