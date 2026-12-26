@@ -1,3 +1,4 @@
 .DS_Store
 *-test.png
 .engine/
+**/tools/phone.settings

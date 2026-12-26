@@ -429,7 +429,7 @@ To exercise the scripted driver, stage with `tools/stage-phone.sh --test`. It re
 
 For a signed development build, run `tools/phone.sh GAME_DIR [SETTINGS_FILE]` on a Mac with Xcode, CMake and a configured signing team. Only `tools/phone.sh --install GAME_DIR [SETTINGS_FILE]` installs. It uses the chosen device and the game's existing bundle identifier to update the app in place. The helper never uninstalls or launches the app.
 
-Keep the settings file local and out of version control. The default is `GAME_DIR/tools/phone.settings`. Write one plain `KEY=value` per line without shell quoting. Spaces in values are allowed.
+Keep the settings file local and out of version control. The default is `GAME_DIR/tools/phone.settings`. Add `tools/phone.settings` and `.engine/` to your game’s `.gitignore` before entering any IDs. If you choose a custom path, keep it outside the checkout or ignore it too. Write one plain `KEY=value` per line without shell quoting. Spaces in values are allowed.
 
 | Setting | Meaning |
 | --- | --- |
