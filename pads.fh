@@ -120,6 +120,16 @@ fn orbit_pads_edge(state, device, button, down) {
     else { append(state.edges, edge); }
 }
 
+fn orbit_pads_release(state, device) {
+    let button = next_key(device.accepted, null);
+    while (button != null) {
+        if (device.accepted[button] == true) {
+            append(state.edges, {"pad": device.pad, "button": button, "down": false});
+        }
+        button = next_key(device.accepted, button);
+    }
+}
+
 fn orbit_pads_remove(state, index) {
     let device = delete(state.devices, index);
     let pad = device.pad;
@@ -127,13 +137,7 @@ fn orbit_pads_remove(state, index) {
     pad.connected = false;
     pad.was_active = state.active == device;
     if (pad.was_active) { state.active = null; }
-    let button = next_key(device.accepted, null);
-    while (button != null) {
-        if (device.accepted[button] == true) {
-            append(state.edges, {"pad": pad, "button": button, "down": false});
-        }
-        button = next_key(device.accepted, button);
-    }
+    orbit_pads_release(state, device);
     append(state.gone, pad);
 }
 
@@ -349,6 +353,18 @@ fn orbit_pads_block(device, spec) {
     }
 }
 
+# A failed read is not an unplug. Drop the partial sample, then use the
+# first complete one to learn which controls must return to neutral.
+fn orbit_pads_suspend(state, device, spec) {
+    if (state.active == device) { state.active = null; }
+    orbit_pads_release(state, device);
+    device.accepted = {};
+    orbit_pads_block(device, spec);
+    for (let i=len(state.pending)-1; i>=0; i--) {
+        if (state.pending[i].pad == device.pad) { delete(state.pending, i); }
+    }
+}
+
 fn orbit_pads_take(state, name) {
     let queued = state[name];
     state[name] = [];
@@ -382,11 +398,13 @@ fn OrbitPads(options=null) {
         let j = love.joystick;
         if (j == null || j.getJoysticks == null) { return; }
         orbit_pads_scan(state, j, spec);
-        let i = 0;
-        while (i < len(state.devices)) {
-            let read = pcall(orbit_pads_read, state, j, state.devices[i], spec);
-            if (!read.ok && state.pending != null) { orbit_pads_remove(state, i); }
-            else { i++; }
+        for (let i = 0; i < len(state.devices); i++) {
+            let device = state.devices[i];
+            let read = pcall(orbit_pads_read, state, j, device, spec);
+            if (state.pending != null && (!read.ok || device.retry)) {
+                orbit_pads_suspend(state, device, spec);
+                device.retry = !read.ok;
+            }
         }
         if (state.pending != null) { orbit_pads_priority(state); }
         orbit_pads_repeat(state, spec, dt);

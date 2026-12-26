@@ -505,6 +505,7 @@ fn pads_test_priority_transfer() {
     a.axes[0] = 0.24;
     p.poll();
     assert(p.active().id == b.id, "Release below the neutral threshold");
+    let other = p.active();
     b.buttons.a = true;
     p.poll();
     assert(len(p.take_edges()) == 1);
@@ -516,11 +517,56 @@ fn pads_test_priority_transfer() {
     a.axes[0] = 0.7;
     p.poll();
     love.joystick.isDown = read;
-    let gone = p.take_gone();
-    assert(len(gone) == 1 && gone[0].was_active && p.active().id == a.id, "An unreadable pad cannot keep priority");
+    assert(len(p.take_gone()) == 0 && other.connected && p.active().id == a.id,
+           "A failed read gives up priority without inventing a disconnect");
     let edges = p.take_edges();
     assert(len(edges) == 1);
-    pads_test_edge(edges[0], gone[0], "a", false);
+    pads_test_edge(edges[0], other, "a", false);
+    p.poll();
+    assert(!p.held(other,"a") && len(p.take_edges()) == 0, "A released action stays up through recovery");
+    headless_pad_unplug(a);
+    headless_pad_unplug(b);
+}
+
+fn pads_test_priority_recovery() {
+    let a = headless_pad_plug("standard");
+    let b = headless_pad_plug("standard");
+    let p = OrbitPads({"stick_priority":true});
+    a.axes[0] = 0.8;
+    b.buttons.a = true;
+    b.axes[5] = 0.7;
+    p.poll();
+    let other = p.take_plugged()[1];
+    assert(p.active().id == a.id && len(p.take_edges()) == 0);
+    let read = love.joystick.isDown;
+    love.joystick.isDown = fn(id, button) {
+        if (id == b.id && button == "x") { error("Incomplete sample"); }
+        return read(id, button);
+    };
+    b.axes[0] = 0.9;
+    b.buttons.b = true;
+    a.axes[0] = 0;
+    p.poll();
+    p.poll();
+    love.joystick.isDown = read;
+    assert(len(p.take_edges()) == 0 && p.stick(other)[0] == 0, "Discard partial samples");
+    p.pressed(b.id, "y");
+    p.released(b.id, "y");
+    p.poll();
+    p.poll();
+    assert(len(p.take_gone()) == 0 && len(p.take_plugged()) == 0 && p.list()[1] == other);
+    assert(p.active().id == a.id && !p.held(other,"a") && !p.held(other,"righttrigger"));
+    assert(len(p.take_edges()) == 0, "Recovery cannot replay a blocked press or trigger");
+    b.buttons.a = false;
+    b.buttons.b = false;
+    b.axes[0] = 0;
+    b.axes[5] = 0;
+    p.poll();
+    assert(len(p.take_edges()) == 0);
+    b.buttons.a = true;
+    b.axes[5] = 0.7;
+    p.poll();
+    assert(p.active() == other && len(p.take_edges()) == 2, "Fresh input works after neutral");
     headless_pad_unplug(a);
     headless_pad_unplug(b);
 }
@@ -566,6 +612,7 @@ fn pads_test_fine_control() {
 }
 
 fn main() {
+    pads_test_priority_recovery();
     pads_test_fine_control();
     pads_test_priority_transfer();
     pads_test_priority();

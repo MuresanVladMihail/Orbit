@@ -578,7 +578,9 @@ pads.poll(0.016);
 assert(pads.active().id == other.id && len(pads.take_edges()) == 1);
 ```
 
-For one player with several controllers, `stick_priority` resolves input at the end of `poll`. Read events and held buttons after that call. The active device keeps control while either stick has nonzero tilt at or above its neutral threshold, even if the player switches sticks. In a tie, the active controller wins, then the first in the device list. A press on another device during that interval is ignored until released and pressed again. Releases of previously accepted buttons still arrive. If the owner disconnects or cannot be read, another tilted controller can take over. When all sticks rest, a fresh button press can select any device.
+For one player with several controllers, `stick_priority` resolves input at the end of `poll`. Read events and held buttons after that call. The active device keeps control while either stick has nonzero tilt at or above its neutral threshold, even if the player switches sticks. In a tie, the active controller wins, then the first in the device list. A press on another device during that interval is ignored until released and pressed again. Releases of previously accepted buttons still arrive. When all sticks rest, a fresh button press can select any device.
+
+If the active device disconnects or a read fails in this mode, another tilted controller can take over. A read failure releases accepted buttons. A device still listed by the engine stays connected. Its first complete sample after a failure establishes which controls must return to neutral before acting again.
 
 `set_level(0..1)` scales future pulses. Zero stops vibration. `vibrate(pad, low, high, seconds)` reports whether the motors accepted a pulse. Use `stop(pad)` or `stop()` for all. Call `reset()` on focus loss and return to stop motors, clear actions and suppress held controls until neutral. Discovery events remain available.
 
