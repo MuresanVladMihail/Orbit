@@ -8,7 +8,8 @@ fn OrbitTap(seconds=0.25, onTap=null, onHold=null) {
     let tap = {};
     let active = {};
     tap.press = fn(source) {
-        assert(type(source) == "string" || type(source) == "number", "Expected a tap source id");
+        let kind = type(source);
+        assert(kind == "string" || kind == "integer" || kind == "number", "Expected a tap source id");
         if (active[source] == null) { active[source] = {"elapsed": 0.0, "held": false}; }
     };
     tap.release = fn(source) {
