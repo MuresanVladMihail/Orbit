@@ -266,8 +266,12 @@ fn orbit_pads_repeat(state, spec, dt) {
         state.remaining = spec.repeat_delay;
     } else {
         state.remaining = state.remaining - math_max(0.0, dt);
-        if (state.remaining > 0.0) { return; }
-        state.remaining = spec.repeat_interval;
+        # Carry fractional frames so the repeat rate is independent of the
+        # poll rate. Skip missed repeats after a stall instead of queuing them.
+        let tolerance = spec.repeat_interval * 0.000000000001;
+        if (state.remaining > tolerance) { return; }
+        state.remaining = state.remaining + spec.repeat_interval;
+        if (state.remaining <= tolerance) { state.remaining = spec.repeat_interval; }
     }
     append(state.moves, {"pad": active.pad, "direction": direction});
 }

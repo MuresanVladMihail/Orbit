@@ -180,6 +180,29 @@ fn pads_test_repeat() {
     assert(len(p.take_moves()) == 0, "Unplugging ends repeat");
 }
 
+fn pads_test_repeat_clock() {
+    let f = headless_pad_plug("standard");
+    let p = OrbitPads();
+    f.axes[0] = 0.8;
+    p.poll(0.0);
+    pads_test_move(p, p.active(), "right");
+    let due = [4, 6, 7, 8, 9, 10, 12, 13, 14, 15];
+    let next = 0;
+    for (let tick=1; tick<=15; tick++) {
+        p.poll(0.1);
+        let moves = p.take_moves();
+        if (tick == due[next]) {
+            assert(len(moves) == 1, "Missing repeat at tick " + tick);
+            next++;
+        } else { assert(len(moves) == 0); }
+    }
+    p.poll(9.0);
+    pads_test_move(p, p.active(), "right");
+    p.poll(0.01);
+    assert(len(p.take_moves()) == 0, "A long frame does not queue a burst");
+    headless_pad_unplug(f);
+}
+
 fn pads_test_repeat_thresholds() {
     let f = headless_pad_plug("standard");
     let p = OrbitPads();
@@ -340,6 +363,7 @@ fn main() {
     pads_test_callbacks();
     pads_test_triggers();
     pads_test_repeat();
+    pads_test_repeat_clock();
     pads_test_repeat_thresholds();
     pads_test_labels();
     pads_test_raw();
