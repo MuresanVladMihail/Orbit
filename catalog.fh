@@ -1,0 +1,46 @@
+# OrbitCatalog(data, open_page, limit) filters entries from the caller.
+# The optional open_page callback must return true on success. Without it
+# the whole catalog is hidden. Presentation and page labels stay local.
+# Use .total before truncation and .listed before filtering to decide
+# whether a particular layout needs a separate link to the full catalog.
+
+fn orbit_catalog_text(value) {
+    return type(value) == "string" && string_trim(value) != "";
+}
+
+fn orbit_catalog_entry(row, here) {
+    if (type(row) != "map" || row.id == here || !orbit_catalog_text(row.page)) { return false; }
+    return type(row.id) == "integer" || type(row.id) == "number" || orbit_catalog_text(row.id);
+}
+
+fn OrbitCatalog(data, open_page=null, limit=null) {
+    assert(limit == null || (type(limit) == "integer" && limit > 0), "Expected a positive limit");
+    let c = {"games":[], "mail":"", "all":"", "total":0, "listed":0};
+    let allowed = {};
+    c.any = fn() { return len(c.games) > 0 || c.mail != ""; };
+    c.open = fn(page) {
+        if (type(page) != "string" || allowed[page] != true) { return false; }
+        let result = pcall(open_page, page);
+        return result.ok && result.value == true;
+    };
+    if (type(open_page) != "closure" && type(open_page) != "cfunc") { return c; }
+    if (type(data) != "map" || type(data.games) != "array") { return c; }
+    c.listed = len(data.games);
+    for (let i=0; i<c.listed; i++) {
+        let row = data.games[i];
+        if (!orbit_catalog_entry(row, data.here)) { continue; }
+        c.total++;
+        if (limit != null && len(c.games) >= limit) { continue; }
+        append(c.games, row);
+        allowed[row.page] = true;
+    }
+    if (orbit_catalog_text(data.mail)) {
+        c.mail = data.mail;
+        allowed[c.mail] = true;
+    }
+    if (c.any() && orbit_catalog_text(data.all)) {
+        c.all = data.all;
+        allowed[c.all] = true;
+    }
+    return c;
+}

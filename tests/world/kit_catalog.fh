@@ -1,0 +1,49 @@
+include "../../catalog.fh"
+
+fn catalog_test_visibility() {
+    let calls = [];
+    let open_page = fn(page) { append(calls, page); return true; };
+    let data = {"games":[null, {}, {"id":"", "page":"missing"},
+                         {"id":"one","page":"  "}, {"id":"two","page":true},
+                         {"id":0, "page":"visible","label":"First"}],
+                "mail":"  ", "all":"more"};
+    let c = OrbitCatalog(data, open_page);
+    assert(c.listed == 6 && c.total == 1 && len(c.games) == 1);
+    assert(c.games[0].label == "First" && c.mail == "" && c.all == "more");
+    assert(!c.open("  ") && !c.open("missing") && !c.open(null));
+    assert(c.open("visible") && len(calls) == 1);
+    assert(!OrbitCatalog(data, false).any() && !OrbitCatalog(null, open_page).any());
+    let mail = OrbitCatalog({"games":[], "mail":"news"}, open_page);
+    assert(mail.any() && mail.open("news") && !mail.open("visible"));
+    let empty = OrbitCatalog({"games":[], "all":"shelf"}, open_page);
+    assert(!empty.any() && empty.all == "" && !empty.open("shelf"));
+    assert(!pcall(OrbitCatalog, data, open_page, -1).ok);
+    assert(!pcall(OrbitCatalog, data, open_page, 1.5).ok);
+}
+
+fn main() {
+    catalog_test_visibility();
+    let calls = [];
+    let fake = fn(page) {
+        append(calls, page);
+        if (page == "fail") { error("Unavailable"); }
+        return page != "declined";
+    };
+    let data = {"here":"home", "all":"shelf", "mail":"list", "games":[
+        {"id":"home","page":"current"}, {"id":"draft","page":""},
+        {"id":"next","page":"detail"}, {"id":"another","page":"fail"},
+        {"id":"other","page":"declined"}, {"id":"later","page":"hidden"}]};
+    let off = OrbitCatalog(data);
+    assert(!off.any() && off.mail == "" && !off.open("detail"));
+    let c = OrbitCatalog(data, fake, 3);
+    assert(c.any() && c.listed == 6 && c.total == 4 && len(c.games) == 3);
+    assert(c.games[0].id == "next" && c.games[2].id == "other");
+    assert(!c.open("") && !c.open("current") && !c.open("hidden") && !c.open("unknown"));
+    assert(len(calls) == 0);
+    assert(c.open("shelf") && c.open("list") && c.open("detail"));
+    assert(!c.open("fail") && !c.open("declined") && len(calls) == 5);
+    assert(!OrbitCatalog({"games":[null, {"id":"draft"}]},fake).any());
+    assert(!pcall(OrbitCatalog,data,fake,0).ok);
+    assert(len(data.games) == 6 && data.games[0].id == "home", "Leave the source in order");
+    print("OK\n");
+}
