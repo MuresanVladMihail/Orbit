@@ -1,0 +1,410 @@
+# OrbitPads() discovers gamepads and joysticks. Call p.poll(dt) once per update.
+# Forward love_joystickpressed/released(j) to p.pressed/released(j[0], j[1]).
+#
+# p.list() lists connected pads. p.active() is the last used pad, or null.
+# p.shown() falls back to the first connected pad for labels and prompts.
+# Treat pad records as read-only: id, kind, name, gamepad, motor, connected,
+# and was_active (set on removal). take_plugged() and take_gone() drain
+# notifications, including initial discovery. take_edges() drains ordered
+# {pad, button, down} transitions. Held inputs release on disconnect.
+#
+# p.held(pad, button), p.stick(pad, "left" or "right"), p.label(pad, button).
+# Mapped buttons use SDL names. Triggers are lefttrigger and righttrigger.
+# Unmapped joysticks use raw button numbers, their first two axes and first hat.
+# Face labels use engine labels when known, then the controller kind.
+#
+# p.take_moves() drains {pad, direction} moves from the active left stick.
+# p.set_repeat(enter, exit, delay, interval) sets the axis fractions and seconds.
+# How button edges and stick moves map to menu actions is up to the caller.
+#
+# p.set_level(level) scales new pulses from 0 to 1. Zero also stops vibration.
+# p.vibrate(pad, low, high, seconds) and p.stop(pad) return motor acceptance.
+# p.stop(null) stops all connected motors. p.reset() clears button and move
+# queues, releases the active selection and stops vibration. Held input must
+# return to neutral after a reset before it can activate again.
+
+fn orbit_pads_spec() {
+    return {
+        "buttons": ["a", "b", "x", "y", "back", "guide", "start", "leftstick", "rightstick",
+                    "leftshoulder", "rightshoulder", "dpup", "dpdown", "dpleft", "dpright",
+                    "misc1", "paddle1", "paddle2", "paddle3", "paddle4", "touchpad",
+                    "misc2", "misc3", "misc4", "misc5", "misc6"],
+        "hat": [["dpup", 1], ["dpright", 2], ["dpdown", 4], ["dpleft", 8]],
+        "faces": ["a", "b", "x", "y"],
+        "layouts": {
+            "position": ["south", "east", "west", "north"],
+            "abxy": ["a", "b", "x", "y"],
+            "bayx": ["b", "a", "y", "x"],
+            "axby": ["a", "x", "b", "y"],
+            "sony": ["cross", "circle", "square", "triangle"]
+        },
+        "kinds": {"ps3": "sony", "ps4": "sony", "ps5": "sony", "switchpro": "bayx",
+                  "joyconleft": "bayx", "joyconright": "bayx", "joyconpair": "bayx",
+                  "gamecube": "axby", "standard": "abxy", "xbox360": "abxy",
+                  "xboxone": "abxy", "steam": "abxy"},
+        "trigger_on": 0.5, "trigger_off": 0.4,
+        "wake_on": 0.45, "wake_off": 0.25,
+        "repeat_on": 0.6, "repeat_off": 0.4, "repeat_delay": 0.4, "repeat_interval": 0.12
+    };
+}
+
+fn orbit_pads_unit(value) {
+    return math_min(1.0, math_max(0.0, value));
+}
+
+fn orbit_pads_labels(j, pad, spec) {
+    let labels = {};
+    let layout = spec.layouts.position;
+    let kind = spec.kinds[pad.kind];
+    if (kind != null) { layout = spec.layouts[kind]; }
+    for (let i = 0; i < len(spec.faces); i++) {
+        let button = spec.faces[i];
+        let label = null;
+        if (pad.gamepad && j.getButtonLabel != null) { label = j.getButtonLabel(pad.id, button); }
+        if (label == null || label == "" || label == "unknown") { label = layout[i]; }
+        labels[button] = label;
+    }
+    return labels;
+}
+
+fn orbit_pads_new_stick() {
+    return {"x": 0.0, "y": 0.0, "awake": false, "blocked": false};
+}
+
+fn orbit_pads_device(j, id, spec) {
+    let gamepad = j.isGamepad(id) == true;
+    let kind = "unknown";
+    if (gamepad && j.getGamepadType != null) { kind = j.getGamepadType(id); }
+    let name = "";
+    if (j.getName != null) { name = j.getName(id); }
+    let motor = j.hasVibration != null && j.hasVibration(id) == true;
+    let pad = {"id": id, "kind": kind, "name": name, "gamepad": gamepad,
+               "motor": motor, "connected": true, "was_active": false};
+    return {"pad": pad, "labels": orbit_pads_labels(j, pad, spec), "held": {},
+            "sticks": [orbit_pads_new_stick(), orbit_pads_new_stick()]};
+}
+
+fn orbit_pads_add(state, j, id, spec) {
+    let result = pcall(orbit_pads_device, j, id, spec);
+    if (!result.ok) { return null; }
+    let device = result.value;
+    state.by_id[id] = device;
+    append(state.devices, device);
+    append(state.plugged, device.pad);
+    return device;
+}
+
+# The same transition path serves callbacks and poll results. A callback tap
+# stays in the queue even when the next poll sees the button already up.
+fn orbit_pads_edge(state, device, button, down) {
+    let previous = device.held[button];
+    if (down) {
+        if (previous != null) { return; }
+        device.held[button] = true;
+        state.active = device;
+    } else {
+        if (previous == null) { return; }
+        delete(device.held, button);
+        if (previous != true) { return; }
+    }
+    append(state.edges, {"pad": device.pad, "button": button, "down": down});
+}
+
+fn orbit_pads_remove(state, index) {
+    let device = delete(state.devices, index);
+    let pad = device.pad;
+    delete(state.by_id, pad.id);
+    pad.connected = false;
+    pad.was_active = state.active == device;
+    if (pad.was_active) { state.active = null; }
+    let button = next_key(device.held, null);
+    while (button != null) {
+        if (device.held[button] == true) {
+            append(state.edges, {"pad": pad, "button": button, "down": false});
+        }
+        button = next_key(device.held, button);
+    }
+    append(state.gone, pad);
+}
+
+fn orbit_pads_scan(state, j, spec) {
+    let listed = pcall(j.getJoysticks);
+    if (!listed.ok || listed.value == null) { return; }
+    let ids = listed.value;
+    let present = {};
+    for (let i = 0; i < len(ids); i++) { present[tointeger(ids[i])] = true; }
+    for (let i = len(state.devices) - 1; i >= 0; i--) {
+        if (present[state.devices[i].pad.id] != true) { orbit_pads_remove(state, i); }
+    }
+    let devices = [];
+    for (let i = 0; i < len(ids); i++) {
+        let id = tointeger(ids[i]);
+        let device = state.by_id[id];
+        if (device == null) { device = orbit_pads_add(state, j, id, spec); }
+        if (device != null) { append(devices, device); }
+    }
+    state.devices = devices;
+}
+
+fn orbit_pads_callback(state, spec, id, button, down) {
+    if (type(id) != "integer" && type(id) != "number") { return; }
+    if (type(button) == "number") { button = tointeger(button); }
+    if (type(button) != "integer" && type(button) != "string") { return; }
+    id = tointeger(id);
+    let device = state.by_id[id];
+    let j = love.joystick;
+    if (device == null && down && j != null && j.getJoysticks != null) {
+        orbit_pads_scan(state, j, spec);
+        device = state.by_id[id];
+    }
+    if (device != null) { orbit_pads_edge(state, device, button, down); }
+}
+
+fn orbit_pads_mapped_buttons(state, j, device, spec) {
+    let id = device.pad.id;
+    for (let i = 0; i < len(spec.buttons); i++) {
+        let button = spec.buttons[i];
+        orbit_pads_edge(state, device, button, j.isDown(id, button) == true);
+    }
+    let triggers = ["lefttrigger", "righttrigger"];
+    for (let i = 0; i < len(triggers); i++) {
+        let button = triggers[i];
+        let threshold = spec.trigger_on;
+        if (device.held[button] != null) { threshold = spec.trigger_off; }
+        let value = j.getGamepadAxis(id, i + 4);
+        orbit_pads_edge(state, device, button, value >= threshold);
+    }
+}
+
+fn orbit_pads_raw_buttons(state, j, device, spec) {
+    let id = device.pad.id;
+    if (j.getButtonCount != null) {
+        let count = j.getButtonCount(id);
+        for (let button = 0; button < count; button++) {
+            orbit_pads_edge(state, device, button, j.isDown(id, button) == true);
+        }
+    }
+    let bits = 0;
+    if (j.getHatCount(id) > 0) { bits = tointeger(j.getHat(id, 0)); }
+    for (let i = 0; i < len(spec.hat); i++) {
+        let direction = spec.hat[i];
+        orbit_pads_edge(state, device, direction[0], (bits & direction[1]) != 0);
+    }
+}
+
+fn orbit_pads_neutral(spec, side) {
+    if (side == 0) { return math_min(spec.wake_off, spec.repeat_off); }
+    return spec.wake_off;
+}
+
+fn orbit_pads_read_stick(state, device, side, x, y, spec) {
+    let stick = device.sticks[side];
+    let tilt = x * x + y * y;
+    let off = orbit_pads_neutral(spec, side);
+    if (tilt <= off * off) {
+        stick.blocked = false;
+        stick.awake = false;
+    }
+    if (stick.blocked) { return; }
+    stick.x = math_max(-1.0, math_min(1.0, x));
+    stick.y = math_max(-1.0, math_min(1.0, y));
+    let on = spec.wake_on;
+    if (side == 0) { on = math_min(on, spec.repeat_on); }
+    if (!stick.awake && tilt >= on * on) {
+        stick.awake = true;
+        state.active = device;
+    }
+}
+
+fn orbit_pads_read(state, j, device, spec) {
+    let id = device.pad.id;
+    if (device.pad.gamepad) {
+        for (let side = 0; side < 2; side++) {
+            orbit_pads_read_stick(state, device, side, j.getGamepadAxis(id, side * 2),
+                                  j.getGamepadAxis(id, side * 2 + 1), spec);
+        }
+        orbit_pads_mapped_buttons(state, j, device, spec);
+    } else {
+        let count = j.getAxisCount(id);
+        let x = 0.0;
+        let y = 0.0;
+        if (count > 0) { x = j.getAxis(id, 0); }
+        if (count > 1) { y = j.getAxis(id, 1); }
+        orbit_pads_read_stick(state, device, 0, x, y, spec);
+        orbit_pads_raw_buttons(state, j, device, spec);
+    }
+}
+
+fn orbit_pads_direction(stick, direction, spec) {
+    let x = stick.x;
+    let y = stick.y;
+    if (direction == "left" && -x > spec.repeat_off) { return direction; }
+    if (direction == "right" && x > spec.repeat_off) { return direction; }
+    if (direction == "up" && -y > spec.repeat_off) { return direction; }
+    if (direction == "down" && y > spec.repeat_off) { return direction; }
+    if (math_abs(x) >= math_abs(y)) {
+        if (x >= spec.repeat_on) { return "right"; }
+        if (-x >= spec.repeat_on) { return "left"; }
+    } else {
+        if (y >= spec.repeat_on) { return "down"; }
+        if (-y >= spec.repeat_on) { return "up"; }
+    }
+    return null;
+}
+
+fn orbit_pads_repeat(state, spec, dt) {
+    let active = state.active;
+    if (state.repeat_pad != active) {
+        state.direction = null;
+        state.repeat_pad = active;
+    }
+    if (active == null) { return; }
+    let direction = orbit_pads_direction(active.sticks[0], state.direction, spec);
+    if (direction == null) { state.direction = null; return; }
+    if (direction != state.direction) {
+        state.direction = direction;
+        state.remaining = spec.repeat_delay;
+    } else {
+        state.remaining = state.remaining - math_max(0.0, dt);
+        if (state.remaining > 0.0) { return; }
+        state.remaining = spec.repeat_interval;
+    }
+    append(state.moves, {"pad": active.pad, "direction": direction});
+}
+
+fn orbit_pads_owned(state, pad) {
+    if (pad == null || pad.id == null) { return null; }
+    let device = state.by_id[pad.id];
+    if (device == null || device.pad != pad) { return null; }
+    return device;
+}
+
+fn orbit_pads_motor(device, low, high, seconds) {
+    let j = love.joystick;
+    if (device == null || !device.pad.motor || j == null || j.setVibration == null) { return false; }
+    let result = pcall(j.setVibration, device.pad.id, low, high, seconds);
+    return result.ok && result.value == true;
+}
+
+fn orbit_pads_block(device, spec) {
+    let button = next_key(device.held, null);
+    while (button != null) {
+        device.held[button] = "blocked";
+        button = next_key(device.held, button);
+    }
+    for (let side = 0; side < len(device.sticks); side++) {
+        let stick = device.sticks[side];
+        let tilt = stick.x * stick.x + stick.y * stick.y;
+        let off = orbit_pads_neutral(spec, side);
+        stick.blocked = stick.blocked || tilt > off * off;
+        stick.x = 0.0;
+        stick.y = 0.0;
+        stick.awake = false;
+    }
+}
+
+fn orbit_pads_take(state, name) {
+    let queued = state[name];
+    state[name] = [];
+    return queued;
+}
+
+fn OrbitPads() {
+    let spec = orbit_pads_spec();
+    let state = {"devices": [], "by_id": {}, "edges": [], "moves": [], "plugged": [], "gone": [],
+                 "active": null, "repeat_pad": null, "direction": null, "remaining": 0.0, "level": 1.0};
+    let p = {};
+    p.poll = fn(dt=0.0) {
+        let j = love.joystick;
+        if (j == null || j.getJoysticks == null) { return; }
+        orbit_pads_scan(state, j, spec);
+        for (let i = 0; i < len(state.devices); i++) {
+            pcall(orbit_pads_read, state, j, state.devices[i], spec);
+        }
+        orbit_pads_repeat(state, spec, dt);
+    };
+    p.pressed = fn(id, button) { orbit_pads_callback(state, spec, id, button, true); };
+    p.released = fn(id, button) { orbit_pads_callback(state, spec, id, button, false); };
+    p.list = fn() {
+        let pads = [];
+        for (let i = 0; i < len(state.devices); i++) { append(pads, state.devices[i].pad); }
+        return pads;
+    };
+    p.active = fn() {
+        if (state.active == null) { return null; }
+        return state.active.pad;
+    };
+    p.shown = fn() {
+        if (state.active != null) { return state.active.pad; }
+        if (len(state.devices) == 0) { return null; }
+        return state.devices[0].pad;
+    };
+    p.take_edges = fn() { return orbit_pads_take(state, "edges"); };
+    p.take_moves = fn() { return orbit_pads_take(state, "moves"); };
+    p.take_plugged = fn() { return orbit_pads_take(state, "plugged"); };
+    p.take_gone = fn() { return orbit_pads_take(state, "gone"); };
+
+    p.held = fn(pad, button) {
+        let device = orbit_pads_owned(state, pad);
+        if (type(button) == "number") { button = tointeger(button); }
+        return device != null && device.held[button] == true;
+    };
+    p.stick = fn(pad, side="left") {
+        let device = orbit_pads_owned(state, pad);
+        if (device == null) { return [0.0, 0.0]; }
+        let index = 0;
+        if (side == "right") { index = 1; }
+        let stick = device.sticks[index];
+        return [stick.x, stick.y];
+    };
+    p.label = fn(pad, button) {
+        let device = orbit_pads_owned(state, pad);
+        let label = null;
+        if (device != null) { label = device.labels[button]; }
+        if (label != null) { return label; }
+        if (device == null) {
+            for (let i = 0; i < len(spec.faces); i++) {
+                if (spec.faces[i] == button) { return spec.layouts.position[i]; }
+            }
+        }
+        return "" + button;
+    };
+    p.set_repeat = fn(enter, exit, delay, interval) {
+        assert(exit >= 0.0 && enter > exit && enter <= 1.0 && delay >= 0.0 && interval > 0.0,
+               "Expected 0 <= exit < enter <= 1, a nonnegative delay and a positive repeat interval");
+        spec.repeat_on = enter;
+        spec.repeat_off = exit;
+        spec.repeat_delay = delay;
+        spec.repeat_interval = interval;
+        state.direction = null;
+    };
+    p.stop = fn(pad=null) {
+        if (pad != null) { return orbit_pads_motor(orbit_pads_owned(state, pad), 0.0, 0.0, 0.0); }
+        let stopped = false;
+        for (let i = 0; i < len(state.devices); i++) {
+            if (orbit_pads_motor(state.devices[i], 0.0, 0.0, 0.0)) { stopped = true; }
+        }
+        return stopped;
+    };
+    p.set_level = fn(level) {
+        state.level = orbit_pads_unit(level);
+        if (state.level == 0.0) { p.stop(); }
+    };
+    p.vibrate = fn(pad, low, high, seconds) {
+        if (seconds <= 0.0) { return pad != null && p.stop(pad); }
+        if (state.level == 0.0) { return false; }
+        return orbit_pads_motor(orbit_pads_owned(state, pad), orbit_pads_unit(low) * state.level,
+                                orbit_pads_unit(high) * state.level, seconds);
+    };
+    p.reset = fn() {
+        p.poll(0.0);
+        for (let i = 0; i < len(state.devices); i++) { orbit_pads_block(state.devices[i], spec); }
+        state.active = null;
+        state.repeat_pad = null;
+        state.direction = null;
+        state.edges = [];
+        state.moves = [];
+        p.stop();
+    };
+    return p;
+}
