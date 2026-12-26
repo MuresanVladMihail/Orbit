@@ -10,6 +10,11 @@ This repository is the one home of Orbit. Games copy it from here at a commit th
 
 [![Harbor 3D with a rover and a lighthouse](docs/harbor.png)](examples/3d/main.fh)
 
+## New in 0.4.0
+
+* [Image queues](REFERENCE.md#image-queues) load images in the background and limit GPU uploads per frame. Change the list when a scene changes and reuse work already in progress.
+* [Catalogs](REFERENCE.md#catalogs) filter a list of other games, hide unavailable pages and route selections to a callback you provide.
+
 ## New in 0.3.1
 
 * [Gamepads](REFERENCE.md#gamepads) accept per-instance trigger and stick thresholds. Single-player games can give an active stick priority over other controllers.

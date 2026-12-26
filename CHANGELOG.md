@@ -1,5 +1,11 @@
 # Changes
 
+## 0.4.0
+
+* Add `OrbitImageQueue` to `orbit_2d.fh`. Set limits on concurrent jobs, uploads per frame and time spent starting work. Choose delivery in request order or as images become available.
+* Add `OrbitCatalog` to `orbit_logic.fh`. Filter the current game and missing pages, limit visible entries and handle declined page requests in plain FH.
+* Add runnable examples, two plain FH suites and a native image queue test. The original `orbit.fh` entry point is unchanged.
+
 ## 0.3.1
 
 * Configure trigger and stick sensitivity per reader. Calling `OrbitPads()` retains the 0.3.0 thresholds and last-input selection.
