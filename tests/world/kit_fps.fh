@@ -32,6 +32,14 @@ fn main() {
     assert(meter.tick() == null);
     now = 1.5;
     assert(meter.tick().count == 1 && meter.last.work_ms == 0);
+    now = 0.0;
+    meter.reset();
+    meter.tick();
+    for (let i=0; i<10; i++) {
+        now = now + 0.05;
+        meter.tick();
+    }
+    assert(meter.last != null && meter.last.count == 10, "report at a rounded period boundary");
     assert(!pcall(OrbitFPS, 0).ok);
     assert(OrbitFPS().tick() == null);
     print("OK\n");

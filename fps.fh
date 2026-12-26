@@ -44,7 +44,8 @@ fn OrbitFPS(period=0.5, clock=null) {
         frames++;
         elapsed = elapsed + dt;
         worst = math_max(worst, dt);
-        if (elapsed < period) { return null; }
+        # A sum such as ten 0.05 s intervals can fall just short of 0.5.
+        if (period - elapsed > period * 0.000000000001) { return null; }
         m.last = {"count": frames, "fps": frames / elapsed,
                   "mean_ms": 1000.0 * elapsed / frames, "worst_ms": 1000.0 * worst,
                   "work_ms": 1000.0 * work / frames};
