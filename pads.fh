@@ -1,5 +1,6 @@
 # OrbitPads() discovers gamepads and joysticks. Call p.poll(dt) once per update.
 # Optional thresholds: trigger_on/off (0.50/0.40) and wake_on/off (0.45/0.25).
+# wake_off accepts one number or a [left, right] pair of neutral thresholds.
 # Triggers engage at trigger_on and release below trigger_off. A stick with
 # at least wake_on tilt can select a pad. The menu threshold can wake it sooner.
 # With stick_priority=true, poll() gives a held stick priority over presses
@@ -48,7 +49,7 @@ fn orbit_pads_spec() {
                   "gamecube": "axby", "standard": "abxy", "xbox360": "abxy",
                   "xboxone": "abxy", "steam": "abxy"},
         "trigger_on": 0.5, "trigger_off": 0.4,
-        "wake_on": 0.45, "wake_off": 0.25,
+        "wake_on": 0.45, "wake_off": [0.25, 0.25],
         "repeat_on": 0.6, "repeat_off": 0.4, "repeat_delay": 0.4, "repeat_interval": 0.12
     };
 }
@@ -202,8 +203,8 @@ fn orbit_pads_raw_buttons(state, j, device, spec) {
 }
 
 fn orbit_pads_neutral(spec, side) {
-    if (side == 0) { return math_min(spec.wake_off, spec.repeat_off); }
-    return spec.wake_off;
+    if (side == 0) { return math_min(spec.wake_off[0], spec.repeat_off); }
+    return spec.wake_off[1];
 }
 
 fn orbit_pads_read_stick(state, device, side, x, y, spec) {
@@ -219,9 +220,14 @@ fn orbit_pads_read_stick(state, device, side, x, y, spec) {
     stick.y = math_max(-1.0, math_min(1.0, y));
     let on = spec.wake_on;
     if (side == 0) { on = math_min(on, spec.repeat_on); }
-    if (!stick.awake && tilt >= on * on) {
+    if (state.pending != null) {
+        # The player can switch between two fine movements on the same
+        # device without either stick crossing the takeover threshold.
+        if (state.active == device) { on = off; }
+        stick.awake = tilt > 0 && tilt >= on * on;
+    } elif (!stick.awake && tilt >= on * on) {
         stick.awake = true;
-        if (state.pending == null) { state.active = device; }
+        state.active = device;
     }
 }
 
@@ -355,11 +361,18 @@ fn OrbitPads(options=null) {
         if (options.trigger_on != null) { spec.trigger_on = options.trigger_on; }
         if (options.trigger_off != null) { spec.trigger_off = options.trigger_off; }
         if (options.wake_on != null) { spec.wake_on = options.wake_on; }
-        if (options.wake_off != null) { spec.wake_off = options.wake_off; }
+        let off = options.wake_off;
+        if (type(off) == "array") {
+            assert(len(off) == 2, "Expected left and right neutral thresholds");
+            spec.wake_off = [off[0], off[1]];
+        } elif (off != null) { spec.wake_off = [off, off]; }
         assert(spec.trigger_off > 0 && spec.trigger_off < spec.trigger_on && spec.trigger_on <= 1,
                "Expected 0 < trigger_off < trigger_on <= 1");
-        assert(spec.wake_off >= 0 && spec.wake_on > spec.wake_off && spec.wake_on <= 1,
-               "Expected 0 <= wake_off < wake_on <= 1");
+        for (let side=0; side<2; side++) {
+            let limit = spec.wake_off[side];
+            assert(limit >= 0 && limit < spec.wake_on && spec.wake_on <= 1,
+                   "Expected 0 <= wake_off < wake_on <= 1");
+        }
     }
     let state = {"devices": [], "by_id": {}, "edges": [], "moves": [], "plugged": [], "gone": [],
                  "active": null, "repeat_pad": null, "direction": null, "remaining": 0.0, "level": 1.0};

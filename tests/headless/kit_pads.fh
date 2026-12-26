@@ -502,9 +502,9 @@ fn pads_test_priority_transfer() {
     a.axes[0] = 0.30;
     p.poll();
     assert(p.active().id == a.id, "Stick stays active in the hysteresis band");
-    a.axes[0] = 0.25;
+    a.axes[0] = 0.24;
     p.poll();
-    assert(p.active().id == b.id, "Release at the neutral threshold");
+    assert(p.active().id == b.id, "Release below the neutral threshold");
     b.buttons.a = true;
     p.poll();
     assert(len(p.take_edges()) == 1);
@@ -525,7 +525,48 @@ fn pads_test_priority_transfer() {
     headless_pad_unplug(b);
 }
 
+fn pads_test_fine_control() {
+    let a = headless_pad_plug("standard");
+    let b = headless_pad_plug("standard");
+    let limits = [0.20, 0.25];
+    let p = OrbitPads({"stick_priority":true, "wake_on":0.30, "wake_off":limits,
+                       "trigger_on":0.30, "trigger_off":0.20});
+    limits[0] = 0.29;
+    a.axes[0] = 0.8;
+    p.poll();
+    a.axes[0] = 0.16;
+    a.axes[1] = 0.16;
+    b.buttons.a = true;
+    p.poll();
+    assert(p.active().id == a.id && len(p.take_edges()) == 0, "A fine diagonal still has priority");
+    a.axes[0] = 0;
+    a.axes[1] = 0;
+    a.axes[2] = 0.19;
+    a.axes[3] = 0.19;
+    b.axes[5] = 0.35;
+    b.axes[0] = 0.9;
+    p.poll();
+    assert(p.active().id == a.id && len(p.take_edges()) == 0, "Fine aim can take over from walking on the same pad");
+    a.axes[2] = 0.25;
+    a.axes[3] = 0;
+    p.poll();
+    assert(p.active().id == a.id, "The active pad keeps the boundary");
+    a.axes[2] = 0.24;
+    p.poll();
+    assert(p.active().id == b.id && !p.held(p.active(),"a") && !p.held(p.active(),"righttrigger"),
+           "The right stick releases without a delayed action");
+    b.axes[0] = 0;
+    a.axes[2] = 0.29;
+    p.poll();
+    assert(p.active().id == b.id, "A resting pad needs the full activation threshold");
+    assert(!pcall(OrbitPads, {"wake_off":[0.1]}).ok);
+    assert(!pcall(OrbitPads, {"wake_off":[0.2,0.5]}).ok);
+    headless_pad_unplug(a);
+    headless_pad_unplug(b);
+}
+
 fn main() {
+    pads_test_fine_control();
     pads_test_priority_transfer();
     pads_test_priority();
     pads_test_sensitivity();
