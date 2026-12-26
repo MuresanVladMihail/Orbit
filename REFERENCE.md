@@ -297,6 +297,56 @@ music.update(0.016);
 music.mute(true);
 ```
 
+### Touch controls and pinch
+
+Construct `OrbitTouch(platform, readKey)` with a platform and an optional fallback reader for keys or gamepads. Add controls in drawing order. The topmost available control under a press owns it until release. Forward the whole event array to `touch_pressed`, `touch_moved`, `touch_released`, `mouse_pressed` and `mouse_released` from the corresponding CLove callbacks. Keep the mouse event's fourth field so synthetic clicks are ignored. Call `update()` before sampling actions. It polls for missed releases. A quick press between frames lasts one sample. Call `cancel_all()` on focus loss.
+
+The safe rectangle is `[x,y,width,height]` in absolute points. Each control accepts a final optional paint function `fn(control, pixelsPerPoint)`. Call `draw()` once per frame. Multiply coordinates by the scale when drawing in pixels. Resizing repositions controls and drops existing contacts. Use `resize()` to check immediately. Set `enabled` to false to hide and disable a control.
+
+```fh
+let touch = OrbitTouch(OrbitPlatform("desktop"));
+let middle = fn(a) { return [a[0]+a[2]*0.75, a[1]+a[3]*0.5]; };
+let button = touch.add(OrbitTouchButton("dash", {"center":middle}));
+let stick = touch.add(OrbitStick("move", {"dead_zone":5}));
+let input = OrbitInput(touch.read_key).bind("dash", ["space","touch:dash"]);
+input.bind("right", "touch:move:right");
+touch.touch_pressed([1,button.x,button.y,0,0,1,false]);
+touch.touch_pressed([2,40,50,0,0,1,false]);
+touch.update([[1,button.x,button.y,1,false],[2,80,50,1,false]]);
+input.update();
+assert(input.pressed("dash") && input.down("right") && stick.axis_x > 0);
+assert(touch.pinch().factor < 1);
+touch.cancel_all();
+```
+
+* `OrbitStick` starts under the finger in its `zone(safe)` rectangle, by default the left half. `center(safe)` places it at rest. `dead_zone`, `reach`, `leash` and `radius` are points. Beyond the leash the ring follows. The normalized axes are `axis_x` and `axis_y`. Draw the knob at `x+offset_x, y+offset_y`. Bind `touch:move` for contact or append `:left`, `:right`, `:up` or `:down` for the `digital` threshold.
+* `OrbitTouchButton` takes `shape` of `"circle"` or `"box"`, `size` (56 points by default), optional box `width` and `height`, and extra hit margin `slop`. No dimension falls below 44 points.
+* `pinch()` returns null or a snapshot of the first pair with center `x,y`, displacement `dx,dy`, distance in points and relative scale `factor`. A stationary finger counts. An explicit array passed to `update` replaces the poll for tests. Deliver press events first.
+
+### Half-screen zones, taps and holds
+
+`OrbitTouchZone` turns one half of the safe area into a button. Forward the action's edges to `OrbitTap` to handle all bindings alike. The hold callback runs once at the threshold. Only a shorter release fires a tap. For direct pointer handling, supply the recognizer as a button's `tap` option instead. An outside release then cancels. Use a string or integer source ID. Call `cancel()` on interruption.
+
+```fh
+let layer = OrbitTouch(OrbitPlatform("desktop"));
+layer.add(OrbitTouchZone("go", "right"));
+let input = OrbitInput(layer.read_key).bind("go", ["touch:go", "space"]);
+let result = "";
+let tap = OrbitTap(0.25, fn(id) { result = "tap"; }, fn(id) { result = "hold"; });
+let sample = fn(dt, contacts) {
+    layer.update(contacts);
+    input.update();
+    if (input.pressed("go")) { tap.press("go"); }
+    if (input.released("go")) { tap.release("go"); }
+    tap.update(dt);
+};
+layer.touch_pressed([7,800,100,0,0,1,false]);
+sample(0.3, [[7,800,100,1,false]]);
+layer.touch_released([7,800,100,0,0,0,false]);
+sample(0.01, []);
+assert(result == "hold");
+```
+
 ## Verification
 
 Build from a local CLove checkout and run the plain FH tests from the Orbit root.
