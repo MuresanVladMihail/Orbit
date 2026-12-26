@@ -1,0 +1,194 @@
+# OrbitTouch(platform, readKey) routes CLove touch and mouse button callbacks.
+# Add controls in paint order. Call update() before OrbitInput(layer.read_key).update().
+# Call draw() to run paint callbacks and cancel_all() on focus loss.
+# CLove events use pixels. Controls use absolute points and paint(c, pixelsPerPoint).
+
+fn orbit_touch_option(options, name, fallback) {
+    if (options[name] == null) { return fallback; }
+    return options[name];
+}
+
+fn orbit_touch_in_rect(bounds, x, y) {
+    return x >= bounds[0] && y >= bounds[1] &&
+           x < bounds[0] + bounds[2] && y < bounds[1] + bounds[3];
+}
+
+fn orbit_touch_center(bounds) {
+    return [bounds[0] + bounds[2] / 2.0, bounds[1] + bounds[3] / 2.0];
+}
+
+fn orbit_touch_control(name, paint, suffixes) {
+    assert(type(name) == "string" && len(name) > 0 && string_find(name, ":") < 0,
+           "Expected a touch control name without a colon");
+    let c = {"name": name, "enabled": true, "paint": paint, "down": false,
+             "pointer_x": null, "pointer_y": null};
+    let held = {};
+    let pending = {};
+    let keys = [];
+    for (let i = 0; i < len(suffixes); i++) { append(keys, "touch:" + name + suffixes[i]); }
+
+    c.action = fn(index, active) {
+        let key = keys[index];
+        if (active && !held[key]) { pending[key] = true; }
+        held[key] = active;
+    };
+    c.sample = fn(frame) {
+        for (let i = 0; i < len(keys); i++) {
+            let key = keys[i];
+            frame[key] = c.enabled && (held[key] == true || pending[key] == true);
+        }
+        reset(pending);
+    };
+    c.forget = fn() { reset(held); reset(pending); };
+    c.move = fn(x, y) { c.pointer_x = x; c.pointer_y = y; };
+    c.press = fn(x, y) { c.down = true; c.move(x, y); };
+    c.release = fn(x, y) { c.down = false; c.pointer_x = null; c.pointer_y = null; };
+    c.cancel = fn() { c.release(c.pointer_x, c.pointer_y); c.forget(); };
+    return c;
+}
+
+fn orbit_touch_mouse_button(m) {
+    # The touch callback is authoritative even when SDL queues its mouse copy first.
+    return (m[2] == "l" || m[2] == 1) && (len(m) < 4 || m[3] != true);
+}
+
+fn OrbitTouch(platform, readKey=null) {
+    if (readKey == null) { readKey = love.keyboard.isDown; }
+    let layer = {};
+    let controls = [];
+    let names = {};
+    let fingers = {};
+    let frame = {};
+    let safe = null;
+    let lastPixels = null;
+    let scale = 1.0;
+    let mouseId = "mouse";
+    # In mouse-to-touch emulation the touch event has no origin field.
+    let mouseAsTouch = os_getenv("CLOVE_MOUSE_TOUCH") == "1";
+
+    let drop = fn(id) {
+        let f = fingers[id];
+        if (f == null) { return; }
+        delete(fingers, id);
+        if (f.control != null) { f.control.cancel(); }
+    };
+    layer.cancel_all = fn() {
+        while (len(fingers) > 0) { drop(next_key(fingers, null)); }
+        for (let i = 0; i < len(controls); i++) { controls[i].forget(); }
+        reset(frame);
+    };
+    let sync = fn() {
+        let area = platform.safe_area();
+        let pt = platform.pixels_per_point();
+        if (pt == null || pt <= 0) { pt = 1.0; }
+        if (lastPixels != null && scale == pt && lastPixels[0] == area[0] &&
+            lastPixels[1] == area[1] && lastPixels[2] == area[2] &&
+            lastPixels[3] == area[3]) { return; }
+        layer.cancel_all();
+        scale = pt;
+        lastPixels = [area[0], area[1], area[2], area[3]];
+        safe = [area[0] / pt, area[1] / pt, area[2] / pt, area[3] / pt];
+        for (let i = 0; i < len(controls); i++) { controls[i].layout(safe); }
+    };
+    layer.resize = sync;
+    layer.add = fn(c) {
+        assert(names[c.name] == null, "Duplicate touch control " + c.name);
+        sync();
+        names[c.name] = true;
+        append(controls, c);
+        c.layout(safe);
+        return c;
+    };
+
+    let press = fn(id, px, py) {
+        sync();
+        # A new press with a reused id can follow a lost release.
+        drop(id);
+        let x = px / scale;
+        let y = py / scale;
+        let f = {"control": null, "x": x, "y": y};
+        fingers[id] = f;
+        for (let i = len(controls) - 1; i >= 0; i--) {
+            let c = controls[i];
+            if (c.enabled && !c.down && c.hit(x, y)) {
+                f.control = c;
+                c.press(x, y);
+                return;
+            }
+        }
+    };
+    let move = fn(f, px, py) {
+        let x = px / scale;
+        let y = py / scale;
+        if (x == f.x && y == f.y) { return; }
+        f.x = x;
+        f.y = y;
+        if (f.control != null) { f.control.move(x, y); }
+    };
+    let release = fn(id, px, py) {
+        sync();
+        let f = fingers[id];
+        if (f == null) { return; }
+        delete(fingers, id);
+        if (f.control != null) {
+            if (f.control.enabled) { f.control.release(px / scale, py / scale); }
+            else { f.control.cancel(); }
+        }
+    };
+    layer.touch_pressed = fn(t) { press(t[0], t[1], t[2]); };
+    layer.touch_moved = fn(t) {
+        sync();
+        let f = fingers[t[0]];
+        if (f != null) { move(f, t[1], t[2]); }
+    };
+    layer.touch_released = fn(t) { release(t[0], t[1], t[2]); };
+    layer.mouse_pressed = fn(m) {
+        if (!mouseAsTouch && orbit_touch_mouse_button(m)) { press(mouseId, m[0], m[1]); }
+    };
+    layer.mouse_released = fn(m) {
+        if (!mouseAsTouch && orbit_touch_mouse_button(m)) { release(mouseId, m[0], m[1]); }
+    };
+
+    let recover = fn(touches) {
+        if (len(fingers) == 0) { return; }
+        let mouse = fingers[mouseId];
+        if (mouse != null) {
+            if (love.mouse.isDown("l")) { move(mouse, love.mouse.getX(), love.mouse.getY()); }
+            else { drop(mouseId); }
+        }
+        if (touches == null && love.touch != null) { touches = love.touch.getTouches(); }
+        let live = {};
+        if (touches != null) {
+            for (let i = 0; i < len(touches); i++) { live[touches[i][0]] = touches[i]; }
+        }
+        let stale = [];
+        let id = next_key(fingers, null);
+        while (id != null) {
+            let f = fingers[id];
+            let t = live[id];
+            if ((f.control != null && !f.control.enabled) ||
+                (id != mouseId && touches != null && t == null)) {
+                append(stale, id);
+            } elif (t != null) { move(f, t[1], t[2]); }
+            id = next_key(fingers, id);
+        }
+        for (let i = 0; i < len(stale); i++) { drop(stale[i]); }
+    };
+    layer.update = fn(touches=null) {
+        sync();
+        recover(touches);
+        for (let i = 0; i < len(controls); i++) { controls[i].sample(frame); }
+    };
+    layer.read_key = fn(key) {
+        if (string_starts_with(key, "touch:")) { return frame[key] == true; }
+        return readKey(key);
+    };
+    layer.draw = fn() {
+        sync();
+        for (let i = 0; i < len(controls); i++) {
+            let c = controls[i];
+            if (c.enabled && c.paint != null) { c.paint(c, scale); }
+        }
+    };
+    return layer;
+}

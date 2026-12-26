@@ -1,0 +1,41 @@
+# OrbitTouchButton(name, options, paint) holds touch:name from press to lift.
+# Options in points: center(safe) -> [x,y], shape (circle or box), size,
+# width, height, slop. The default size is 56 pt and the minimum is 44 pt.
+
+fn OrbitTouchButton(name, options=null, paint=null) {
+    if (options == null) { options = {}; }
+    let c = orbit_touch_control(name, paint, [""]);
+    let center = orbit_touch_option(options, "center", orbit_touch_center);
+    let size = orbit_touch_option(options, "size", 56.0);
+    let minSize = 44.0;
+    c.shape = orbit_touch_option(options, "shape", "circle");
+    assert(c.shape == "circle" || c.shape == "box", "Expected a circle or box");
+    c.radius = math_max(minSize, size) / 2.0;
+    c.width = math_max(minSize, orbit_touch_option(options, "width", size));
+    c.height = math_max(minSize, orbit_touch_option(options, "height", size));
+    if (c.shape == "circle") { c.width = c.radius * 2; c.height = c.width; }
+    let slop = math_max(0, orbit_touch_option(options, "slop", 0.0));
+    let safe = null;
+    c.layout = fn(area) {
+        safe = area;
+        let xy = center(area);
+        c.x = xy[0];
+        c.y = xy[1];
+    };
+    c.hit = fn(x, y) {
+        if (!orbit_touch_in_rect(safe, x, y)) { return false; }
+        let dx = x - c.x;
+        let dy = y - c.y;
+        if (c.shape == "box") {
+            return math_abs(dx) <= c.width / 2.0 + slop &&
+                   math_abs(dy) <= c.height / 2.0 + slop;
+        }
+        let r = c.radius + slop;
+        return dx * dx + dy * dy <= r * r;
+    };
+    let press = c.press;
+    let release = c.release;
+    c.press = fn(x, y) { press(x, y); c.action(0, true); };
+    c.release = fn(x, y) { release(x, y); c.action(0, false); };
+    return c;
+}
