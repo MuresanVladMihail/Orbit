@@ -214,6 +214,78 @@ stage.pop();
 assert(stage.depth() == 1);
 ```
 
+### Options and settings
+
+An `OrbitOption` describes a choice with a default and a callback. Its values must be distinct strings, numbers or booleans. A choice wraps by default. Pass `false` as the fourth argument for a slider that stops at either end. The game supplies labels and decides which options to offer.
+
+```fh
+let range = OrbitOption([0, 0.5, 1], 0.5, null, false);
+assert(range.knows(0) && range.at(0.5) == 1 && range.at(2) == -1);
+assert(range.next(1, 1) == 1);
+let toggle = OrbitOption([false, true], false);
+assert(toggle.next(true, 1) == false);
+```
+
+`OrbitSettings(registry, store, file)` reads version 1 from an `OrbitStore` and applies each value once in registry order with `start=true`. Invalid or missing values use the default. Omit the store to work in memory. With a store, select a writable platform folder first. The default file is `settings.json`. Its data map keeps settings under `values` by option ID.
+
+```fh
+let volume = 0;
+let apply = fn(v, start) { volume = v; };
+let options = OrbitRegistry("options", [
+    ["volume", fn() { return OrbitOption([0, 0.5, 1], 0.5, apply, false); }]
+]);
+let store = OrbitStore({"save_dir":fn() { return ".engine/"; }});
+let prefs = OrbitSettings(options, store, "example-settings.json");
+prefs.reset();
+assert(volume == 0.5);
+assert(prefs.change("volume", 1) && volume == 1);
+let restored = OrbitSettings(options, store, "example-settings.json");
+assert(restored.get("volume") == 1);
+restored.reset();
+```
+
+`set(id, value)`, `change(id, -1 or 1)` and `reset()` return whether anything changed. A change runs the callback with `start=false` and saves immediately. Reset writes once. If a write fails, the new value remains active. Check `dirty` and `error` and retry with `save()`. A newer schema is protected from overwrites. Unrelated fields survive a write.
+
+### Menu focus
+
+Pass a list of items with unique string IDs. Optional fields are `enabled` and `box` in the game's own coordinates. Send keyboard and controller actions to `action`. Up and down skip disabled rows. For grids supply `cols` to enable left and right and step vertically by column. In lists the game can use left and right for option changes. Set `wrap` to allow cycling within a row or column.
+
+```fh
+let menu = OrbitMenuFocus([
+    {"id":"first", "box":[0,0,120,56]},
+    {"id":"second", "enabled":false},
+    {"id":"third", "box":[0,112,120,56]}
+], {"back":"close"});
+menu.action("down");
+assert(menu.action("confirm") == "third");
+menu.press(7, 12, 4);
+assert(menu.release(7, 18, 30) == "first");
+assert(menu.action("back") == "close");
+```
+
+`id()` gives the current ID or null. `focus` is the zero-based index or -1. Use `focus_id(id)` for a specific enabled item and `refresh()` after changing availability. Rebuild the menu if the order or IDs change. Pass actual pointer movement to `hover(x,y)`. Only the pointer that pressed a row can choose it on release. Use `cancel()` on focus loss or layout change. A key or pad action cancels a pending pointer press.
+
+### Frame rate and time
+
+`OrbitFPS(period, clock)` defaults to half a second and `os_monotonic`. Call `tick()` at the same point in each frame. It returns null until a period closes. Read `last` to draw the latest result. Bracket work with `begin()` and `finish()` to separate time spent updating or drawing from the full frame. Call `reset()` after an absence. This example injects a clock in seconds.
+
+```fh
+let now = 0.0;
+let meter = OrbitFPS(0.5, fn() { return now; });
+meter.tick();
+for (let i=0; i<10; i++) {
+    meter.begin();
+    now = now + 0.01;
+    meter.finish();
+    now = now + 0.04;
+    meter.tick();
+}
+assert(meter.last.count == 10 && math_abs(meter.last.fps - 20) < 0.001);
+assert(math_abs(meter.last.work_ms - 10) < 0.001);
+```
+
+`mean_ms` and `worst_ms` include all elapsed time between ticks. `work_ms` is mean work time per frame.
+
 ## 2D examples
 
 ### Platform, screen and following camera
@@ -400,6 +472,68 @@ assert(p.pixels_per_point() == 2);
 assert(p.safe_area()[1] == 118 && p.safe_area()[3] == 1518);
 ```
 
+### Motion roles
+
+An `OrbitMotion` instance resolves names from a game-supplied table. Each role has a CLove easing name and duration in seconds. Use `ease(name, fraction)` for normalized time, `at(name, elapsed, delay)` for elapsed seconds, or `loop(name, elapsed)` for a repeating round trip. Zero duration finishes immediately after any delay.
+
+```fh
+let motion = OrbitMotion({"slide":{"ease":"outBack", "time":1, "off_time":0.2, "travel":0}});
+assert(motion.at("slide", 0.8) > 1);
+motion.reduce(true);
+assert(motion.role("slide").ease == "outCubic");
+assert(motion.at("slide", 0.2) == 1 && motion.loop("slide", 1) == 0.5);
+```
+
+Reduced motion replaces back, elastic and bounce curves with cubic curves in the same direction. Supply `off` to choose another easing. `off_time` defaults to 60% of the original duration. Use `role(name).travel` to scale decorative displacement. It defaults to 1. Loops rest at 0.5.
+
+### Gliding to a goal
+
+`OrbitGlide(motion, role, value)` takes a scalar or a numeric array. Repeating the same goal keeps the current trip. Changing the goal restarts from the current value. Each trip uses the motion setting in effect when it begins. Use `set(value)` to settle immediately, or `to_as(goal, role)` to select a role for one trip.
+
+```fh
+let motion = OrbitMotion({"move":{"ease":"linear", "time":1}});
+let cursor = OrbitGlide(motion, "move", [0,0]);
+cursor.to([40,20]);
+assert(cursor.update(0.5) && cursor.value[0] == 20);
+cursor.to([60,80]);
+assert(!cursor.update(1) && cursor.value[1] == 80);
+```
+
+### Gamepads
+
+Call `poll(dt)` once per update. Forward `love_joystickpressed(j)` to `pads.pressed(j[0],j[1])` and `love_joystickreleased(j)` to `pads.released(j[0],j[1])` to keep taps between polls. The same transition seen twice counts once. `list()` gives connected devices. `active()` selects the last device used. `shown()` falls back to the first connected device, then null. Read `label(pad, button)` for a prompt. The engine's label takes precedence over the family fallback.
+
+```fh
+let pads = OrbitPads();
+let device = headless_pad_plug("ps5");
+device.buttons.a = true;
+device.axes[1] = 0.8;
+pads.poll(0.016);
+let pad = pads.active();
+assert(pads.label(pad, "a") == "cross" && pads.held(pad, "a"));
+let menu = OrbitMenuFocus([{"id":"a"}, {"id":"b"}]);
+let moves = pads.take_moves();
+menu.action(moves[0].direction);
+assert(menu.id() == "b" && pads.take_edges()[0].down);
+pads.set_level(0.5);
+assert(pads.vibrate(pad, 0.25, 0.75, 0.1));
+headless_pad_unplug(device);
+pads.poll(0.016);
+assert(pads.take_gone()[0].was_active);
+```
+
+The example plugs in a test device. Real controllers are discovered automatically. Drain each queue every frame, even when discarding events.
+
+| Queue | Each record |
+| --- | --- |
+| `take_plugged()`, `take_gone()` | A pad with `id`, `name`, `kind`, `gamepad`, `motor`, `connected`, `was_active` |
+| `take_edges()` | `pad`, `button`, `down`. Map button names to actions in the game. |
+| `take_moves()` | `pad`, `direction` from the active left stick, ready for `menu.action` |
+
+Read `stick(pad, "left")` or `stick(pad, "right")` for two axes. Triggers press at 0.5 and release below 0.4. Menu repeat defaults to `set_repeat(0.6, 0.4, 0.4, 0.12)` for enter threshold, exit threshold, initial delay and interval in seconds. It emits at most one move per poll. Raw devices use numbered buttons, their first two axes and the first hat.
+
+`set_level(0..1)` scales future pulses. Zero stops vibration. `vibrate(pad, low, high, seconds)` reports whether the motors accepted a pulse. Use `stop(pad)` or `stop()` for all. Call `reset()` on focus loss and return to stop motors, clear actions and suppress held controls until neutral. Discovery events remain available.
+
 ## Verification
 
 Build from a local CLove checkout and run the plain FH tests from the Orbit root.
@@ -412,6 +546,8 @@ CLOVE="$PWD/.engine/clove"
 ```
 
 The build uses CLove `32810a3a` by default. Override with `PIN` to check a different local revision. The build directory `.engine/` is disposable, including the test fixtures inside it.
+
+For a native controller test run `tools/check-pads.sh` after the local build. It builds a separate CLove executable with its SDL input fixture in `.engine/input/`. This test needs a working graphics context. It opens a hidden window with dummy audio and checks startup devices, hot-plug events, menu input, tween updates, vibration levels and disconnection. Expect `ORBIT_PADS_OK`.
 
 Run from the directory that holds `orbit.fh` with `CLOVE` set to the absolute path of your CLove executable. Both commands need a working graphics context. The first suite can run with a 2D build.
 

@@ -1,5 +1,12 @@
 # Changes
 
+## 0.3.0
+
+* Add gamepad discovery, active controller tracking, button labels, stick repeat and vibration levels to `orbit_2d.fh`.
+* Add named motion curves, reduced motion and interruptible glides for numbers and arrays.
+* Add options, persistent settings, menu navigation and frame timing to `orbit_logic.fh`. Each works without an engine window.
+* Add plain FH tests, runnable examples and a native SDL controller test with virtual devices.
+
 ## 0.2.0
 
 * Add `orbit_logic.fh` for plain FH and `orbit_2d.fh` for CLove games. The original `orbit.fh` entry point remains available.

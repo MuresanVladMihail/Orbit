@@ -10,7 +10,13 @@ This repository is the one home of Orbit. Games copy it from here at a commit th
 
 [![Harbor 3D with a rover and a lighthouse](docs/harbor.png)](examples/3d/main.fh)
 
-## New in 0.2.0
+## New in 0.3.0
+
+* [Gamepads](REFERENCE.md#gamepads) track the active controller, button labels, stick repeat and vibration.
+* [Menu focus](REFERENCE.md#menu-focus) works with key and controller actions or pointer presses. [Options and settings](REFERENCE.md#options-and-settings) validate, apply and save changes immediately.
+* [Motion roles](REFERENCE.md#motion-roles) and glides move values with game-defined curves and support reduced motion. [Frame timing](REFERENCE.md#frame-rate-and-time) measures FPS, mean and worst frame times, and work time.
+
+## Pulse
 
 [Pulse](examples/phone/) is a small example you can play with a keyboard, mouse or fingers. Move the square, press the orange button for a ripple and a sound, then leave the window. When you return, a fresh press resumes play. The square remembers its position across launches.
 
@@ -72,7 +78,7 @@ Copy the files you need from one tag into `packages/orbit/` under your game's di
 | Goal | Include once | Files to copy |
 | --- | --- | --- |
 | Logic in plain FH | `packages/orbit/orbit_logic.fh` | That file and the files it lists |
-| 2D with touch, audio and saves | `packages/orbit/orbit_2d.fh` | All root FH files except `orbit.fh` and `space.fh` |
+| 2D with touch, gamepads, motion, audio and saves | `packages/orbit/orbit_2d.fh` | All root FH files except `orbit.fh` and `space.fh` |
 | Original 2D and 3D interface | `packages/orbit/orbit.fh` | `orbit.fh`, `core.fh`, `sprites.fh` and `space.fh` |
 
 For the full set, include `orbit_2d.fh` followed by `space.fh`. A small game can still use just `core.fh` and `sprites.fh`.
