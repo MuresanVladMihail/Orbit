@@ -1,0 +1,61 @@
+# OrbitMotion(roles) resolves game-supplied {ease, time} records in seconds.
+# m.reduce(true) selects off_time, off and travel for reduced motion.
+# m.at(name, seconds) samples a one-shot curve. m.loop samples a round trip.
+# A role's travel scales decorative distance, never a logical destination.
+fn orbit_motion_calm(ease) {
+    let calm = {"outBack": "outCubic", "inBack": "inCubic", "inOutBack": "inOutCubic", "outElastic": "outCubic",
+                "inElastic": "inCubic", "inOutElastic": "inOutCubic", "outBounce": "outCubic",
+                "inBounce": "inCubic", "inOutBounce": "inOutCubic"}[ease];
+    if (calm == null) { return ease; }
+    return calm;
+}
+
+fn orbit_motion_role(r, reduced) {
+    let out = {"ease": r.ease, "time": r.time * 1.0, "travel": 1.0};
+    if (reduced) {
+        out.ease = orbit_motion_calm(r.ease);
+        if (r.off != null) { out.ease = r.off; }
+        out.time = r.time * 0.6;
+        if (r.off_time != null) { out.time = r.off_time * 1.0; }
+        if (r.travel != null) { out.travel = r.travel * 1.0; }
+    }
+    assert(out.time >= 0.0 && out.travel >= 0.0, "Negative motion time or travel");
+    love.tween.ease(out.ease, 0.5);
+    return out;
+}
+
+fn OrbitMotion(roles) {
+    let full = {};
+    let calm = {};
+    let key = next_key(roles, null);
+    while (key != null) {
+        full[key] = orbit_motion_role(roles[key], false);
+        calm[key] = orbit_motion_role(roles[key], true);
+        key = next_key(roles, key);
+    }
+    let m = {"reduced": false};
+    m.reduce = fn(on) { m.reduced = on == true; };
+    m.role = fn(name) {
+        assert(full[name] != null, "Unknown motion role " + name);
+        if (m.reduced) { return calm[name]; }
+        return full[name];
+    };
+    m.ease = fn(name, unit) {
+        return love.tween.ease(m.role(name).ease, math_max(0.0, math_min(1.0, unit)));
+    };
+    m.at = fn(name, seconds, delay=0.0) {
+        let r = m.role(name);
+        let t = seconds - delay;
+        if (t < 0.0) { return 0.0; }
+        if (t >= r.time) { return 1.0; }
+        return love.tween.ease(r.ease, t / r.time);
+    };
+    m.loop = fn(name, seconds) {
+        let r = m.role(name);
+        if (m.reduced || r.time == 0.0) { return 0.5; }
+        let p = math_fmod(math_max(0.0, seconds) / r.time, 2.0);
+        if (p > 1.0) { p = 2.0 - p; }
+        return love.tween.ease(r.ease, p);
+    };
+    return m;
+}
