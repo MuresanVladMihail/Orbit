@@ -198,6 +198,7 @@ fn orbit_touch_test_tap() {
     let tap = OrbitTap(0.25, fn(source) { append(taps, source); }, fn(source) { append(holds, source); });
     orbit_touch_test_tap_pointer(tap, taps, holds);
     orbit_touch_test_tap_key_pad(tap, taps, holds);
+    assert(!pcall(tap.press, 7.0).ok, "tap ids do not accept floating-point numbers");
     tap.press(7);
     tap.press(8);
     tap.cancel(7);

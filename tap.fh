@@ -1,5 +1,5 @@
 # OrbitTap(seconds, onTap, onHold) distinguishes a quick release from a hold.
-# Call press(source) and release(source) with the same string or numeric id
+# Call press(source) and release(source) with the same string or integer id
 # for any device. Call update(dt) once per frame. Each callback gets source.
 # cancel(source) discards a press; cancel() discards all presses.
 
@@ -9,7 +9,7 @@ fn OrbitTap(seconds=0.25, onTap=null, onHold=null) {
     let active = {};
     tap.press = fn(source) {
         let kind = type(source);
-        assert(kind == "string" || kind == "integer" || kind == "number", "Expected a tap source id");
+        assert(kind == "string" || kind == "integer", "Expected a string or integer tap source id");
         if (active[source] == null) { active[source] = {"elapsed": 0.0, "held": false}; }
     };
     tap.release = fn(source) {
