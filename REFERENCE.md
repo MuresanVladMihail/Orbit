@@ -379,7 +379,7 @@ The example uses the stand-in engine, where the first call schedules both paths 
 
 * `replace(paths)` replaces the batch with an array of nonempty file paths. Supply only images you still need, excluding cached ones. The first occurrence of each path sets its position. Matching jobs and undelivered results survive a replacement. A path requested again after delivery starts new work.
 * `step(max_jobs, max_uploads, seconds=null)` first collects earlier jobs, then fills free slots. Both limits are positive integers. Reducing the job limit lets existing jobs finish. The upload limit also caps the number of results returned and counts failed or discarded completions. Each row has `path` and either `image` or `error`. The time limit is checked between operations. A single upload can overrun it. A zero budget does no work.
-* CLove decodes images on workers and uploads them on the main thread. A build without `love.asset` uses `love.graphics.newImage` on the main thread under the same limits. A failed worker request reports an error so the game can retry or choose a placeholder.
+* CLove decodes images on workers and uploads them on the main thread. A build without `love.asset` uses `love.graphics.newImage` on the main thread under the same limits. A failed worker request reports an error once. The pinned engine retains failed jobs until shutdown, even after a call to `love.asset.take`. Prefer a placeholder for a missing file and avoid retrying every frame.
 * To stop requesting the batch, call `replace([])` and **keep stepping the queue until idle**. Unstarted paths disappear immediately. CLove cannot cancel submitted jobs, so the queue collects and discards unwanted results. Keep the queue alive across scene changes.
 
 ### Atlas and sprite layers
