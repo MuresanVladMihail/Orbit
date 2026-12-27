@@ -1,0 +1,120 @@
+# OrbitImageQueue(ordered=false) loads images without owning a cache.
+# replace(paths) gives the paths still needed, excluding cached images.
+# Call step(max_jobs, max_uploads, seconds) each frame until idle(), even
+# after replace([]). Each result has a path and either an image or an error.
+# In ordered mode, results follow the latest list. Otherwise a ready image
+# may pass an earlier pending job. The caller decides how to retry failures.
+
+fn orbit_image_start(asset, path) {
+    let item = {"path":path, "direct":asset == null};
+    if (!item.direct) {
+        let job = pcall(asset.loadImage, path);
+        if (job.ok) { item.handle = job.value; }
+        else { item.failure = job.error; }
+    }
+    return item;
+}
+
+fn orbit_image_finish(asset, item) {
+    if (item.failure != null) { return {"path":item.path, "error":item.failure}; }
+    let result = null;
+    if (item.direct) {
+        result = pcall(love.graphics.newImage, item.path);
+    } else {
+        let status = pcall(asset.status, item.handle);
+        if (!status.ok) { return {"path":item.path, "error":status.error}; }
+        if (status.value == "pending") { return null; }
+        if (status.value != "ready") { return {"path":item.path, "error":status.value}; }
+        result = pcall(asset.take, item.handle);
+    }
+    if (!result.ok) { return {"path":item.path, "error":result.error}; }
+    return {"path":item.path, "image":result.value};
+}
+
+# A submitted job must be collected exactly once, even after a scene change.
+# Reuse matching jobs and undelivered results. Forget unstarted requests.
+fn orbit_image_replace(s, paths) {
+    assert(type(paths) == "array", "Expected an array of image paths");
+    let started = {};
+    for (let i=0; i<len(s.active); i++) { started[s.active[i].path] = true; }
+    let wanted = {};
+    let waiting = [];
+    let order = [];
+    let ready = {};
+    for (let i=0; i<len(paths); i++) {
+        let path = paths[i];
+        assert(type(path) == "string" && path != "", "Expected a nonempty image path");
+        if (wanted[path]) { continue; }
+        wanted[path] = true;
+        if (s.ordered) { append(order, path); }
+        if (s.ready[path] != null) { ready[path] = s.ready[path]; }
+        elif (!started[path]) { append(waiting, path); }
+    }
+    s.wanted = wanted;
+    s.waiting = waiting;
+    s.next = 0;
+    s.order = order;
+    s.first = 0;
+    s.ready = ready;
+}
+
+fn orbit_image_collect(s, limit, deadline) {
+    let out = [];
+    let used = 0;
+    let i = 0;
+    while (i < len(s.active) && used < limit) {
+        if (deadline != null && s.clock() >= deadline) { break; }
+        let item = s.active[i];
+        let keep = s.wanted[item.path];
+        if (!keep && item.direct) { delete(s.active, i); continue; }
+        let result = orbit_image_finish(s.asset, item);
+        if (result == null) {
+            if (s.ordered && keep && s.order[s.first] == item.path) { break; }
+            i++;
+            continue;
+        }
+        delete(s.active, i);
+        used++;
+        if (!keep) { continue; }
+        if (s.ordered) { s.ready[item.path] = result; }
+        else { append(out, result); }
+    }
+    # Reordering can put an existing job ahead of a newly requested one.
+    # Collect it to free the worker slot, then deliver in the requested order.
+    while (s.first < len(s.order) && len(out) < limit) {
+        let path = s.order[s.first];
+        if (s.ready[path] == null) { break; }
+        append(out, s.ready[path]);
+        delete(s.ready, path);
+        s.first++;
+    }
+    return out;
+}
+
+fn OrbitImageQueue(ordered=false) {
+    let s = {"ordered":ordered, "asset":love.asset, "active":[], "ready":{}, "clock":os_monotonic};
+    if (love.timer != null && love.timer.getTime != null) { s.clock = love.timer.getTime; }
+    let q = {};
+    q.replace = fn(paths) { orbit_image_replace(s, paths); };
+    q.replace([]);
+    q.idle = fn() {
+        return s.next == len(s.waiting) && len(s.active) == 0 && s.first == len(s.order);
+    };
+    q.step = fn(max_jobs, max_uploads, seconds=null) {
+        assert(type(max_jobs) == "integer" && max_jobs > 0, "Expected a positive job limit");
+        assert(type(max_uploads) == "integer" && max_uploads > 0, "Expected a positive upload limit");
+        assert(seconds == null || seconds >= 0, "Expected a nonnegative time budget");
+        if (q.idle() || seconds == 0) { return []; }
+        let deadline = null;
+        if (seconds != null) { deadline = s.clock() + seconds; }
+        let out = orbit_image_collect(s, max_uploads, deadline);
+        while (s.next < len(s.waiting) && len(s.active) < max_jobs) {
+            if (deadline != null && s.clock() >= deadline) { break; }
+            append(s.active, orbit_image_start(s.asset, s.waiting[s.next]));
+            s.next++;
+        }
+        if (q.idle()) { q.replace([]); }
+        return out;
+    };
+    return q;
+}

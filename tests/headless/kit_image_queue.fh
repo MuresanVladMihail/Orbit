@@ -1,0 +1,152 @@
+include "love.fh"
+include "../../image_queue.fh"
+
+fn queue_test_engine() {
+    let s={"clock":0.0, "started":0, "taken":0, "slow":true, "calls":{}};
+    love.timer={"getTime":fn() { return s.clock; }};
+    love.asset={
+        "loadImage":fn(path) {
+            if (path=="reject") { error("bad extension"); }
+            s.started++;
+            return {"path":path,"used":false};
+        },
+        "status":fn(job) {
+            if (job.path=="broken") { return "failed"; }
+            if (job.path=="a" && s.slow) { return "pending"; }
+            return "ready";
+        },
+        "take":fn(job) {
+            assert(!job.used);
+            job.used=true;
+            s.taken++;
+            s.clock=s.clock+0.0025;
+            if (job.path=="upload") { error("unavailable"); }
+            s.calls[job.path]=true;
+            return "pixels-"+job.path;
+        }};
+    return s;
+}
+
+fn queue_test_limits() {
+    let s=queue_test_engine();
+    let q=OrbitImageQueue();
+    q.replace(["a","a","b","c","d","never"]);
+    assert(len(q.step(2,1,0))==0 && s.started==0);
+    assert(len(q.step(2,1))==0 && s.started==2);
+    let r=q.step(2,1);
+    assert(r[0].image=="pixels-b" && len(r)==1 && s.started==3 && s.taken==1);
+    q.replace(["a","d","d","e"]);
+    assert(len(q.step(2,1))==0 && s.calls.c && s.started==4);
+    s.slow=false;
+    r=q.step(2,2,0.002);
+    assert(len(r)==1 && r[0].path=="a" && s.started==4,"Stop submitting after the budget expires");
+    assert(q.step(2,1)[0].path=="d");
+    assert(q.step(2,1)[0].path=="e" && q.idle());
+    assert(s.started==5 && s.taken==5 && !s.calls.never);
+}
+
+fn queue_test_order() {
+    let s=queue_test_engine();
+    let fifo=OrbitImageQueue(true);
+    fifo.replace(["a","b"]);
+    s.slow=true;
+    fifo.step(2,1);
+    assert(len(fifo.step(2,1))==0);
+    s.slow=false;
+    assert(fifo.step(2,1)[0].path=="a" && fifo.step(2,1)[0].path=="b");
+    let q=OrbitImageQueue();
+    q.replace(["a","b","c"]);
+    q.step(2,2);
+    q.replace([]);
+    let previous=s.taken;
+    assert(len(q.step(2,1))==0 && !q.idle());
+    assert(len(q.step(2,1))==0 && q.idle() && s.taken==previous+2);
+}
+
+fn queue_test_errors() {
+    let s=queue_test_engine();
+    let q=OrbitImageQueue();
+    q.replace(["reject","broken","upload","valid"]);
+    q.step(4,4);
+    let r=q.step(4,4);
+    assert(len(r)==4 && r[0].error!=null && r[1].error=="failed" && r[2].error!=null);
+    assert(r[3].image=="pixels-valid" && q.idle());
+    love.asset=null;
+    love.graphics={"newImage":fn(path) { return "sync-"+path; }};
+    q=OrbitImageQueue();
+    q.replace(["a","b","c"]);
+    q.step(3,1);
+    assert(q.step(3,1)[0].image=="sync-a" && !q.idle());
+    q.replace(["c"]);
+    assert(q.step(3,1)[0].image=="sync-c" && q.idle());
+}
+
+fn queue_test_replace() {
+    let s=queue_test_engine();
+    s.slow=false;
+    let q=OrbitImageQueue(true);
+    q.replace(["a","b","c"]);
+    q.step(2,1);
+    q.replace(["c","b","a","a"]);
+    let paths=[];
+    for (let frame=0; frame<10 && !q.idle(); frame++) {
+        let out=q.step(2,1);
+        assert(len(out)<=1);
+        if (len(out)>0) { append(paths,out[0].path); }
+    }
+    assert(q.idle() && s.started==3 && s.taken==3, "Reuse work after reordering");
+    assert(paths[0]=="c" && paths[1]=="b" && paths[2]=="a", "Use the latest order");
+
+    q.replace(["a","b"]);
+    q.step(2,1);
+    q.replace(["b","a"]);
+    let first=q.step(2,1);
+    if (len(first)==0) { first=q.step(2,1); }
+    assert(first[0].path=="b");
+    q.replace(["a","d"]);
+    let rest=[];
+    for (let i=0; i<10 && !q.idle(); i++) {
+        let rows=q.step(2,1);
+        if (len(rows)>0) { append(rest,rows[0].path); }
+    }
+    assert(q.idle() && s.started==6 && s.taken==6);
+    assert(rest[0]=="a" && rest[1]=="d", "Keep undelivered results across replacements");
+}
+
+fn queue_test_pending() {
+    let s=queue_test_engine();
+    let queue=OrbitImageQueue(true);
+    queue.replace(["a","b"]);
+    queue.step(2,1);
+    queue.replace(["b","a"]);
+    let out=queue.step(2,1);
+    assert(len(out)==1 && out[0].path=="b", "An old pending request cannot hold the new first image");
+    queue.replace(["c"]);
+    queue.step(2,1);
+    assert(queue.step(2,1)[0].path=="c" && !queue.idle(), "Collect stale work without blocking");
+    s.slow=false;
+    assert(len(queue.step(2,1))==0 && queue.idle() && s.taken==3);
+}
+
+fn queue_test_arguments() {
+    let s=queue_test_engine();
+    let q=OrbitImageQueue();
+    assert(q.idle() && len(q.step(1,1))==0);
+    q.replace(["b"]);
+    assert(!pcall(q.replace,["a",""]).ok);
+    assert(!pcall(q.replace,"path").ok);
+    assert(!pcall(q.step,0,1).ok && !pcall(q.step,1,0).ok);
+    assert(!pcall(q.step,1.5,2).ok && !pcall(q.step,1,1,-1).ok);
+    assert(s.started==0 && len(q.step(1,1))==0);
+    assert(q.step(1,1)[0].path=="b" && q.idle(),"A bad replacement leaves the current batch intact");
+}
+
+fn main() {
+    queue_test_limits();
+    queue_test_order();
+    queue_test_errors();
+    queue_test_replace();
+    queue_test_pending();
+    queue_test_arguments();
+    print("OK\n");
+}

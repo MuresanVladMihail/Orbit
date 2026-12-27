@@ -1,0 +1,31 @@
+# tools/check-images.sh stages this test with two images from the guide.
+include "../../orbit_2d.fh"
+
+fn love_load() {
+    assert(love.asset != null, "This test needs CLove worker jobs");
+    let queue = OrbitImageQueue(true);
+    queue.replace(["flight.png", "harbor.png", "flight.png"]);
+    return {"start":os_monotonic(), "queue":queue, "frame":0, "seen":[]};
+}
+
+fn love_update(dt, game) {
+    assert(os_monotonic()-game.start < 8, "Image queue timed out");
+    game.frame++;
+    let rows = game.queue.step(2, 1, 0.002);
+    assert(len(rows) <= 1, "Only one upload per frame");
+    if (len(rows) > 0) {
+        let row = rows[0];
+        assert(row.error == null && row.image != null, row.path);
+        assert(row.image:getWidth() == 960 && row.image:getHeight() == 540);
+        append(game.seen, row.path);
+    }
+    if (game.queue.idle()) {
+        assert(game.frame >= 3 && len(game.seen) == 2);
+        assert(game.seen[0] == "flight.png" && game.seen[1] == "harbor.png");
+        print("ORBIT_IMAGES_OK\n");
+        love.event.quit();
+    }
+}
+
+fn love_draw(game) {}
+fn main() {}

@@ -233,6 +233,32 @@ assert(panels.update(0, "skip") == "skip" && panels.done);
 
 Call `update(dt, action)` once per frame. Omit the action to advance automatically. The result is null while waiting, paused or already finished. A timeout or `"next"` starts one new panel at time zero and returns `"next"`. A long frame still gives that panel its full duration. Leaving the final panel returns `"done"`. The `"skip"` action takes precedence and returns `"skip"`. Both completion results occur once. At that point `index` equals the panel count, so check `done` before indexing. `restart()` resets both clocks and clears pause.
 
+### Catalogs
+
+`OrbitCatalog(data, open_page=null, limit=null)` takes a trusted map supplied by the game. It keeps entries in list order, excluding the current game and entries without a usable ID or page. The game owns file loading, wording, layout and the action behind each page.
+
+```fh
+let data = {"here":"home", "all":"shelf", "mail":"news", "games":[
+    {"id":"home", "page":"current"},
+    {"id":"a", "page":"detail-a"},
+    {"id":"b", "page":"detail-b"}
+]};
+let opened = [];
+let catalog = OrbitCatalog(data, fn(page) { append(opened, page); return true; }, 1);
+assert(catalog.any() && catalog.listed == 3 && catalog.total == 2);
+assert(len(catalog.games) == 1 && catalog.games[0].id == "a");
+assert(catalog.open(catalog.games[0].page) && opened[0] == "detail-a");
+assert(!catalog.open("current") && !catalog.open("detail-b"));
+assert(!OrbitCatalog(data).any());
+```
+
+* `data.games` is an array of maps. Each entry has a numeric or nonblank string `id` and a nonblank string `page`. Match `data.here` by ID. Extra fields are preserved. Treat returned entries as read-only and rebuild the catalog when the source changes.
+* With a callback, `listed` counts all input rows and `total` counts eligible rows. A positive integer `limit` caps `games` after filtering. Omitting it shows all eligible rows.
+* `mail` and `all` are optional page strings. A missing page becomes `""`. A mailing list alone can make `any()` true. A link to the full catalog alone cannot.
+* `open(page)` calls the supplied function only for a visible entry, `mail` or `all`. Only a return value of `true` means success. A declined request or a callback error returns `false`. Orbit treats pages as opaque strings. The caller validates external destinations and decides when to ask for confirmation or save progress.
+
+With no page handler the catalog is empty. The pinned CLove build lacks `love.system.openURL`. On builds that expose it, a game may pass it as the callback for trusted HTTPS links. The example uses a local callback and opens nothing outside the program.
+
 ### Options and settings
 
 An `OrbitOption` describes a choice with a default and a callback. Its values must be distinct strings, numbers or booleans. A choice wraps by default. Pass `false` as the fourth argument for a slider that stops at either end. The game supplies labels and decides which options to offer.
@@ -325,6 +351,36 @@ screen.end_hud();
 screen.present();
 assert(screen.to_virtual(480, 270)[0] == 160);
 ```
+
+### Image queues
+
+Use `OrbitImageQueue()` for a scene that can show images as they become ready. Use `OrbitImageQueue(true)` to deliver results in the order of the latest request list. The queue owns pending work. The caller keeps the resulting images and decides how to handle failures.
+
+```fh
+let queue = OrbitImageQueue(true);
+queue.replace(["near.png", "far.png", "near.png"]);
+let images = {};
+let step = fn() {
+    let rows = queue.step(2, 1);
+    for (let i=0; i<len(rows); i++) {
+        let row = rows[i];
+        assert(row.error == null, row.path);
+        images[row.path] = row.image;
+    }
+};
+step();
+assert(!queue.idle());
+step();
+step();
+assert(queue.idle() && images["near.png"] != null && images["far.png"] != null);
+```
+
+The example uses the stand-in engine, where the first call schedules both paths and each subsequent call loads one. In CLove, call `step` once per update until `idle()` is true. Worker times vary. See the [native test](tests/images/main.fh) for a complete loop.
+
+* `replace(paths)` replaces the batch with an array of nonempty file paths. Supply only images you still need, excluding cached ones. The first occurrence of each path sets its position. Matching jobs and undelivered results survive a replacement. A path requested again after delivery starts new work.
+* `step(max_jobs, max_uploads, seconds=null)` first collects earlier jobs, then fills free slots. Both limits are positive integers. Reducing the job limit lets existing jobs finish. The upload limit also caps the number of results returned and counts failed or discarded completions. Each row has `path` and either `image` or `error`. The time limit is checked between operations. A single upload can overrun it. A zero budget does no work.
+* CLove decodes images on workers and uploads them on the main thread. A build without `love.asset` uses `love.graphics.newImage` on the main thread under the same limits. A failed worker request reports an error once. The pinned engine retains failed jobs until shutdown, even after a call to `love.asset.take`. Prefer a placeholder for a missing file and avoid retrying every frame.
+* To stop requesting the batch, call `replace([])` and **keep stepping the queue until idle**. Unstarted paths disappear immediately. CLove cannot cancel submitted jobs, so the queue collects and discards unwanted results. Keep the queue alive across scene changes.
 
 ### Atlas and sprite layers
 
@@ -596,6 +652,8 @@ CLOVE="$PWD/.engine/clove"
 ```
 
 The build uses CLove `32810a3a` by default. Override with `PIN` to check a different local revision. The build directory `.engine/` is disposable, including the test fixtures inside it.
+
+Run `tools/check-images.sh` after the local build to load two images through CLove workers in a hidden window. It needs a graphics context. Expect `ORBIT_IMAGES_OK`.
 
 For a native controller test run `tools/check-pads.sh` after the local build. It builds a separate CLove executable with its SDL input fixture in `.engine/input/`. This test needs a working graphics context. It opens a hidden window with dummy audio and checks startup devices, hot-plug events, menu input, tween updates, vibration levels and disconnection. Expect `ORBIT_PADS_OK`.
 
