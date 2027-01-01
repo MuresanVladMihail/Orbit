@@ -450,6 +450,8 @@ music.mute(true);
 
 Construct `OrbitTouch(platform, readKey)` with a platform and an optional fallback reader for keys or gamepads. Add controls in drawing order. The topmost available control under a press owns it until release. Forward the whole event array to `touch_pressed`, `touch_moved`, `touch_released`, `mouse_pressed` and `mouse_released` from the corresponding CLove callbacks. Keep the mouse event's fourth field so synthetic clicks are ignored. Call `update()` before sampling actions. It polls for missed releases. A quick press between frames lasts one sample. Call `cancel_all()` on focus loss.
 
+On an OS cancellation (`t[7] == true`), `touch_released(t)` cancels only that finger's capture, clears its queued press and returns the control name. An ordinary lift, a legacy seven-field event or a missing capture returns `null`. Buttons with a `tap` option discard the pending tap automatically. If you drive a separate recognizer from action edges, cancel its matching source before the next sample. For example, `if (layer.touch_released(t) == "go") { tap.cancel("go"); }` clears the pending action in the zone example below.
+
 The safe rectangle is `[x,y,width,height]` in absolute points. Each control accepts a final optional paint function `fn(control, pixelsPerPoint)`. Call `draw()` once per frame. Multiply coordinates by the scale when drawing in pixels. Resizing repositions controls and drops existing contacts. Use `resize()` to check immediately. Set `enabled` to false to hide and disable a control.
 
 ```fh

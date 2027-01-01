@@ -1,5 +1,6 @@
 # OrbitTouch(platform, readKey) routes CLove touch and mouse button callbacks.
 # Add controls in paint order. Call update() before OrbitInput(layer.read_key).update().
+# touch_released(t) returns the canceled control name, or null on an ordinary lift.
 # Call draw() to run paint callbacks and cancel_all() on focus loss.
 # update(touches) can take a love.touch.getTouches()-shaped snapshot for recovery.
 # pinch() reports {x,y,dx,dy,factor,distance} for the first two fingers, or null.
@@ -108,7 +109,9 @@ fn OrbitTouch(platform, readKey=null) {
     };
     let drop = fn(id) {
         let f = detach(id);
-        if (f != null && f.control != null) { f.control.cancel(); }
+        if (f == null || f.control == null) { return null; }
+        f.control.cancel();
+        return f.control.name;
     };
     layer.cancel_all = fn() {
         while (len(fingers) > 0) { drop(next_key(fingers, null)); }
@@ -180,7 +183,15 @@ fn OrbitTouch(platform, readKey=null) {
         let f = fingers[t[0]];
         if (f != null) { move(f, t[1], t[2]); }
     };
-    layer.touch_released = fn(t) { release(t[0], t[1], t[2]); };
+    layer.touch_released = fn(t) {
+        # Older engines send seven fields and cannot identify interruptions.
+        if (len(t) > 7 && t[7] == true) {
+            sync();
+            return drop(t[0]);
+        }
+        release(t[0], t[1], t[2]);
+        return null;
+    };
     layer.mouse_pressed = fn(m) {
         if (!mouseAsTouch && orbit_touch_mouse_button(m)) { press(mouseId, m[0], m[1]); }
     };

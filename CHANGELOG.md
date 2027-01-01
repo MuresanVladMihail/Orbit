@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+* `OrbitTouch.touch_released(t)` cancels the interrupted finger without confirming its tap when CLove reports an OS cancellation. It returns the affected control name so a game can discard a preview.
+
 ## 0.4.0
 
 * Add `OrbitImageQueue` to `orbit_2d.fh`. Set limits on concurrent jobs, uploads per frame and time spent starting work. Choose delivery in request order or as images become available.

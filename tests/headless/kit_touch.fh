@@ -136,6 +136,40 @@ fn orbit_touch_test_pinch() {
     assert(layer.pinch() == null && !right.down && !layer.read_key("touch:right"), "cancel does not reacquire");
 }
 
+fn orbit_touch_test_system_cancel() {
+    let events = [];
+    let tap = OrbitTap(0.25, fn(id) { append(events, id); }, fn(id) { append(events, "held"); });
+    let layer = OrbitTouch(orbit_touch_test_platform([0, 0, 200, 200]));
+    let move = layer.add(OrbitTouchZone("move", "left"));
+    let button = layer.add(OrbitTouchButton("choose", {"tap": tap}));
+    let t = orbit_touch_test_event(1, 100, 100);
+    let cancel = [1, 100, 100, 0, 0, 1, false, true];
+    let up = [1, 100, 100, 0, 0, 1, false, false];
+    let other = orbit_touch_test_event(2, 20, 100);
+    layer.touch_pressed(other);
+    layer.touch_pressed(t);
+    let name = layer.touch_released(cancel);
+    layer.touch_released(up);
+    layer.update([other]);
+    tap.update(1.0);
+    assert(len(events) == 0 && !button.down && !layer.read_key("touch:choose"),
+           "cancel inside the button discards the queued press, tap and hold");
+    assert(name == "choose" && move.down && layer.read_key("touch:move"),
+           "only the canceled control is reported and dropped");
+    layer.touch_pressed(t);
+    layer.update([t, other]);
+    assert(layer.pinch() != null && button.down, "a reused id can capture again");
+    layer.touch_released(cancel);
+    layer.update([other]);
+    assert(layer.pinch() == null && move.down && !layer.read_key("touch:choose"),
+           "cancel removes a sampled press and ends its pinch");
+    layer.touch_pressed(t);
+    assert(layer.touch_released(up) == null, "normal release has no canceled control");
+    layer.touch_pressed(t);
+    layer.touch_released(t);
+    assert(len(events) == 2, "both current and legacy lifts confirm exactly once");
+}
+
 fn orbit_touch_test_tap_pointer(tap, taps, holds) {
     let layer = OrbitTouch(orbit_touch_test_platform([0, 0, 200, 200]));
     layer.add(OrbitTouchButton("choose", {"tap": tap}));
@@ -213,5 +247,6 @@ fn main() {
     orbit_touch_test_stick();
     orbit_touch_test_pinch();
     orbit_touch_test_tap();
+    orbit_touch_test_system_cancel();
     print("OK\n");
 }
